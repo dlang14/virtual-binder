@@ -6,8 +6,10 @@ build-backend = "hatchling.build"
 packages = ["vb_hosted"]
 
 [project]
-name = "vb_hosted"
+# SST unpacks this project into a folder named after it, so the name has to match the folder for the
+# handler path "hosted/vb_hosted/api.handler" to exist inside the Lambda package.
+name = "hosted"
 version = "0.0.1"
 requires-python = "==3.12.*"
-# boto3 comes with the Lambda runtime; everything else is the standard library and ../scripts (copied in by SST).
+# boto3 comes with the Lambda runtime (aws.py checks it is new enough for conditional S3 writes); everything else is the standard library and ../scripts (copied in by SST).
 dependencies = []

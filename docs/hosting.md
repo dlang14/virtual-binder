@@ -12,7 +12,7 @@ The hosted site at `myvirtualbinder.com` gives each invited person their own bin
 | S3 bucket (private, Block Public Access on) | OpenTofu (`infra/modules/storage`) | Each user's CSV, `binder-data.js` and price history, plus a shared lookup cache with no user data. |
 | Secrets Manager secrets | OpenTofu (`infra/modules/secrets`) | The JustTCG and PkmnPrices API keys. Created empty; you add the values. |
 | SSM parameters under `/virtual-binder/<stage>/` | OpenTofu | Every id SST needs. |
-| HTTP API (API Gateway) with a Cognito JWT authorizer, `Api` and `Builder` Lambdas | SST (`sst.config.ts`) | The API is `hosted/vb_hosted/api.py`; the builder runs `scripts/build.py` for one user at a time. |
+| HTTP API (API Gateway) with a Cognito JWT authorizer, `ApiHandler` and `Builder` Lambdas | SST (`sst.config.ts`) | The API is `hosted/vb_hosted/api.py`; the builder runs `scripts/build.py` for one user at a time. |
 | CloudFront router, site bucket and certificate | SST | Serves the page at the domain and sends `/api/*` to the API. The site bucket is private and read through CloudFront origin access control. |
 
 The browser signs in straight against Cognito with username and password (`USER_PASSWORD_AUTH`, over HTTPS); first-time users must choose a new password. My Binders and Pokédex picks are saved to the account, so they follow you between devices. Every API call carries the Cognito access token. API Gateway checks the signature; the handler also requires an access token from this client, membership of `ADMIN` or `USER`, and `ADMIN` for `/api/admin/*`. A revoked account is refused on its next request, even with a token that hasn't expired yet.

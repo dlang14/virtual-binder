@@ -4,12 +4,12 @@ requires-python = "==3.12.*"
 
 [manifest]
 members = [
-    "vb-hosted",
+    "hosted",
     "virtual-binder",
 ]
 
 [[package]]
-name = "vb-hosted"
+name = "hosted"
 version = "0.0.1"
 source = { editable = "hosted" }
 

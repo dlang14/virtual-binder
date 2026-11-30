@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import List, Optional
 
 import boto3
+import botocore
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
@@ -122,8 +123,18 @@ class DynamoTable:
         self.t.put_item(Item={**self._key(sub, "PICKS"), "data": text, "updatedAt": now})
 
 
+
+MIN_BOTOCORE = (1, 36)   # PutObject IfMatch / IfNoneMatch (conditional writes)
+
+
+def _check_botocore(version: str = botocore.__version__) -> None:
+    if tuple(int(x) for x in version.split(".")[:2]) < MIN_BOTOCORE:
+        raise RuntimeError(f"botocore {version} is too old for conditional S3 writes; bundle boto3>=1.36 in hosted/pyproject.toml")
+
+
 class S3Objects:
     def __init__(self, bucket: str):
+        _check_botocore()
         self.bucket = bucket
         self.s3 = boto3.client("s3", config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}))
 

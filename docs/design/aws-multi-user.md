@@ -17,7 +17,7 @@ flowchart LR
     B -- "myvirtualbinder.com" --> CF["CloudFront router (SST)"]
     CF -- "/*" --> SITE[("site bucket<br/>OAC, private")]
     CF -- "/api/*" --> APIGW["HTTP API<br/>Cognito JWT authorizer"]
-    APIGW --> API["Api Lambda<br/>Python 3.12"]
+    APIGW --> API["ApiHandler Lambda<br/>Python 3.12"]
     API -- "async invoke" --> BLD["Builder Lambda<br/>runs scripts/build.py"]
     API --> DDB[("DynamoDB<br/>app table")]
     BLD --> DDB
@@ -31,7 +31,7 @@ Ownership is split by how often things change:
 
 | Owned by OpenTofu (`infra/`) | Owned by SST (`sst.config.ts`) |
 | --- | --- |
-| Route 53 zone, Cognito pool + web client + groups, DynamoDB table, data bucket, Secrets Manager secrets, SSM parameters `/virtual-binder/<stage>/*` | HTTP API and JWT authorizer, `Api` and `Builder` Lambdas and their IAM, CloudFront router, site bucket, ACM certificate and DNS records |
+| Route 53 zone, Cognito pool + web client + groups, DynamoDB table, data bucket, Secrets Manager secrets, SSM parameters `/virtual-binder/<stage>/*` | HTTP API and JWT authorizer, `ApiHandler` and `Builder` Lambdas and their IAM, CloudFront router, site bucket, ACM certificate and DNS records |
 
 SST reads every id it needs from SSM, so the two never share state files. Only the `prod` stage gets the domain.
 
@@ -93,7 +93,7 @@ Counters reset at midnight UTC. The increment is conditional, so two requests at
 ## 8. Security, IAM and retention
 
 - **Buckets:** nothing is public. The data bucket has Block Public Access on and is read only by the Lambdas and through short presigned URLs (5 minutes). The site bucket is read only by CloudFront through origin access control. The data bucket uses SSE-S3, bucket-owner-enforced ownership and a TLS-only bucket policy.
-- **Least privilege:** the `Api` Lambda gets `GetItem`/`PutItem`/`UpdateItem` on the table; `GetObject`/`PutObject` on `users/*`, `uploads/*` and the two `shared/` files; `InvokeFunction` on the builder; and the seven Cognito admin actions it uses, on this pool only. The `Builder` gets the same table actions, `GetObject`/`PutObject` on `users/*` and `shared/*`, `ListBucket` limited to the `users/*` prefix (a separate role policy, because SST's `permissions` can't carry an IAM condition), and `GetSecretValue` on the two secrets. Only the builder can read API keys, and they only go into the build subprocess's environment.
+- **Least privilege:** the `ApiHandler` Lambda gets `GetItem`/`PutItem`/`UpdateItem` on the table; `GetObject`/`PutObject` on `users/*`, `uploads/*` and the two `shared/` files; `InvokeFunction` on the builder; and the seven Cognito admin actions it uses, on this pool only. The `Builder` gets the same table actions, `GetObject`/`PutObject` on `users/*` and `shared/*`, `ListBucket` limited to the `users/*` prefix (a separate role policy, because SST's `permissions` can't carry an IAM condition), and `GetSecretValue` on the two secrets. Only the builder can read API keys, and they only go into the build subprocess's environment.
 - **Secrets Manager** holds the API keys (created empty by OpenTofu, filled by hand).
 - **Browser:** a strict Content-Security-Policy (no inline scripts except the hashed theme bootstrap), refresh token in `localStorage`, access token in memory only.
 - **Retention:** S3 versioning with noncurrent versions expiring after 30 days, raw uploads expiring after 30 days, and DynamoDB point-in-time recovery. Both cost close to nothing at this size and cover accidental overwrites. The table and pool have deletion protection, and SST keeps its resources on removal in `prod`.
