@@ -205,6 +205,9 @@ class PriceResult:
     stale: bool = False             # the source marks the price as not current
     reason: str = ""                # why there is no price, or a caveat on a price
     pending: bool = False           # no price only because the provider couldn't answer right now (quota, outage); a later run may
+    product: Optional[str] = None   # the provider's product name, set and number, for checking it is the row's card
+    product_set: Optional[str] = None
+    product_number: Optional[str] = None
 
     @property
     def priced(self) -> bool:

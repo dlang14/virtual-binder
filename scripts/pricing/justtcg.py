@@ -47,13 +47,18 @@ class ProductPrices:
     """What the provider says about one (product, condition). found=False: the provider doesn't know the product."""
     found: bool
     listings: Tuple[Listing, ...] = ()
+    name: Optional[str] = None       # the provider's product name, e.g. "Testmon - 12 (Pokemon Center Exclusive)"
+    set_name: Optional[str] = None
+    number: Optional[str] = None
 
     def to_json(self) -> dict:
-        return {"found": self.found, "listings": [l.to_json() for l in self.listings]}
+        return {"found": self.found, "listings": [l.to_json() for l in self.listings], "name": self.name,
+                "set": self.set_name, "number": self.number}
 
     @staticmethod
     def from_json(d: dict) -> "ProductPrices":
-        return ProductPrices(bool(d.get("found")), tuple(Listing.from_json(x) for x in d.get("listings", [])))
+        return ProductPrices(bool(d.get("found")), tuple(Listing.from_json(x) for x in d.get("listings", [])),
+                             d.get("name"), d.get("set"), d.get("number"))
 
 
 class ProviderError(Exception):
@@ -178,4 +183,5 @@ def parse_product(card: Optional[dict], cond: Condition) -> ProductPrices:
         price = v.get("price")
         listings.append(Listing(str(v.get("printing") or ""), float(price) if isinstance(price, (int, float)) else None,
                                 str(v.get("priceStatus") or ""), v.get("lastUpdated")))
-    return ProductPrices(True, tuple(listings))
+    name = " ".join(x for x in (card.get("name"), card.get("details")) if isinstance(x, str) and x.strip()) or None
+    return ProductPrices(True, tuple(listings), name, card.get("set_name"), card.get("number"))

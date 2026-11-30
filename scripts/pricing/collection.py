@@ -23,6 +23,7 @@ from typing import Callable, Dict, List, Optional
 
 from .domain import CardRef, Condition, PriceResult, parse_condition, parse_variant_tag
 from .service import PriceItem, PricingService
+from .verify import problems
 
 NON_ENGLISH = re.compile(r"Japanese|Chinese|Korean|German|French|Italian|Spanish|Portuguese|Thai|Indonesian|Dutch|Russian", re.I)
 FALLBACK_SOURCE = "PriceCharting"
@@ -48,6 +49,7 @@ class Coverage:
     pending: int = 0                                       # English rows with no price only because JustTCG couldn't answer now
     english_rows: int = 0
     missing: List[dict] = field(default_factory=list)      # English rows without a TCGplayer price: {label, cond, reason, state}
+    unverified: List[dict] = field(default_factory=list)   # TCGplayer price not used: product didn't match the row {label, pid, problems}
     skipped_rows: List[dict] = field(default_factory=list)
     flags: List[str] = field(default_factory=list)         # notes that were assumed or stale
     pc_value_cents: int = 0                                # what the CSV said the whole collection was worth
@@ -60,7 +62,7 @@ class Coverage:
         return {"rows": self.rows, "englishRows": self.english_rows, "priced": self.priced, "fallback": self.fallback,
                 "skipped": self.skipped, "none": self.none, "pcValueCents": self.pc_value_cents,
                 "valueCents": self.value_cents, "pricedValueCents": self.priced_value_cents,
-                "fallbackValueCents": self.fallback_value_cents, "pending": self.pending, "source": "JustTCG (TCGplayer market), per condition"}
+                "fallbackValueCents": self.fallback_value_cents, "pending": self.pending, "unverified": len(self.unverified), "source": "JustTCG (TCGplayer market), per condition"}
 
     def format(self) -> str:
         money = lambda c: f"${c / 100:,.2f}"
@@ -69,6 +71,9 @@ class Coverage:
                  f"  priced {self.priced} · missing {len(self.missing)} · skipped non-English {self.skipped} · total rows {self.rows}",
                  f"  value: {money(self.value_cents)} now ({money(self.priced_value_cents)} TCGplayer + {money(self.fallback_value_cents)} "
                  f"PriceCharting fallback) vs {money(self.pc_value_cents)} all PriceCharting before"]
+        if self.unverified:
+            lines.append(f"  Unverified ({len(self.unverified)}): the TCGplayer product didn't match the export row, so the export's price is kept:")
+            lines += [f"    - {u['label']} (TCGplayer {u['pid']}): {'; '.join(u['problems'])}" for u in self.unverified]
         if self.missing:
             lines.append("  Missing a TCGplayer price (shown with a labelled PriceCharting price where the CSV has one):")
             lines += [f"    - {m['label']} [{m['cond']}]: {m['reason']}" for m in self.missing]
@@ -108,7 +113,7 @@ def price_entries(entries: List[dict], service: PricingService, tcgdex_id_for: C
         todo.append((e, PriceItem(ref, cp.condition, parse_variant_tag(e.get("variant")))))
     results = service.price_many([i for _, i in todo])
     for (e, _), r in zip(todo, results):
-        _apply(e, r)
+        _apply(e, r, cov)
     for e in entries:
         _finish(e, cov)
     cov.value_cents = sum(e["valueCents"] for e in entries)
@@ -116,11 +121,16 @@ def price_entries(entries: List[dict], service: PricingService, tcgdex_id_for: C
     return cov
 
 
-def _apply(e: dict, r: PriceResult) -> None:
+def _apply(e: dict, r: PriceResult, cov: Coverage) -> None:
     p = e["price"]
     p["pid"] = r.tcgplayer_id
     p["printing"] = r.printing.value if r.printing else None
-    if r.priced:
+    bad = problems(e, r.product, r.product_set, r.product_number, p["printing"], r.cents) if r.priced else []
+    if bad:
+        p.update(unverified=bad, tcgCents=r.cents, product=r.product,
+                 reason=f"TCGplayer product {r.tcgplayer_id} doesn't match this card ({'; '.join(bad)})")
+        cov.unverified.append({"label": card_label(e), "pid": r.tcgplayer_id, "problems": bad})
+    elif r.priced:
         p.update(state="priced", src=r.source, asOf=r.as_of, stale=r.stale, reason=r.reason)
         e["unitCents"] = r.cents
         e["valueCents"] = r.cents * e["qty"]
@@ -153,7 +163,8 @@ def _finish(e: dict, cov: Coverage) -> None:
     cov.pending += bool(p.get("pending"))
     cov.fallback += p["state"] == "fallback"
     cov.none += p["state"] == "none"
-    cov.missing.append({"label": card_label(e), "cond": p.get("cond") or "?", "reason": p.get("reason", ""), "state": p["state"]})
+    if not p.get("unverified"):
+        cov.missing.append({"label": card_label(e), "cond": p.get("cond") or "?", "reason": p.get("reason", ""), "state": p["state"]})
 
 
 def _calls(service: PricingService) -> Dict[str, object]:

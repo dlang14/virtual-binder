@@ -139,14 +139,15 @@
   var WEAR = { NM: "Near Mint", LP: "Lightly Played", MP: "Moderately Played", HP: "Heavily Played", DMG: "Damaged" };
   // Chips for a card's rows: its wear when it isn't Near Mint, and a label when the price isn't a TCGplayer price.
   function priceChips(rows) {
-    var wear = {}, fb = 0, sk = 0, none = 0, pend = 0, out = [];
+    var wear = {}, fb = 0, sk = 0, none = 0, pend = 0, uv = [], out = [];
     rows.forEach(function (e) {
       var p = e.price || {};
       if (p.cond && p.cond !== "NM") wear[p.cond] = 1;
       if (p.pending) pend++;
-      if (p.state === "fallback") fb++; else if (p.state === "skipped") sk++; else if (p.state === "none" && !p.pending) none++;
+      if (p.unverified) uv.push(p.reason); else if (p.state === "fallback") fb++; else if (p.state === "skipped") sk++; else if (p.state === "none" && !p.pending) none++;
     });
     Object.keys(wear).forEach(function (w) { out.push(chip(esc(w), "wear", "Condition from your notes: " + WEAR[w])); });
+    if (uv.length) out.push(chip("unverified", "unverified", uv.join("\n") + ". Showing the PriceCharting price from your export."));
     if (fb) out.push(chip("PC price", "pcprice", "PriceCharting price, not adjusted for condition: no TCGplayer price for this exact condition and printing"));
     if (sk) out.push(chip("PC price", "pcprice", "PriceCharting price: non-English cards aren't priced from TCGplayer"));
     if (pend) out.push(chip("price pending", "pending", "No price yet: the price service couldn't answer (daily or monthly limit, or an outage). A later add or rebuild retries."));

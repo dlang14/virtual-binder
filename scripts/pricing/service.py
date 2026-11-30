@@ -45,7 +45,8 @@ def pick_price(prices: ProductPrices, tcgplayer_id: str, condition: Condition, w
     return PriceResult(
         status=Status.PRICED, cents=dollars_to_cents(l.price), currency="USD", source=SOURCE,
         condition=condition, printing=printing, tcgplayer_id=tcgplayer_id, as_of=as_of, stale=stale,
-        reason=f"JustTCG marks this price '{l.status}'" if stale else "")
+        reason=f"JustTCG marks this price '{l.status}'" if stale else "",
+        product=prices.name, product_set=prices.set_name, product_number=prices.number)
 
 
 class PricingService:

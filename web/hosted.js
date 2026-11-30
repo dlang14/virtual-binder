@@ -158,7 +158,7 @@
   var UNKNOWN = { used: 0, limit: null, remaining: null, unknown: true };
   var EMPTY = { generated: "", source: "", totals: { rows: 0, cards: 0, valueCents: 0, matched: 0, unmatched: 0 },
     pricing: { rows: 0, englishRows: 0, priced: 0, fallback: 0, skipped: 0, none: 0, pcValueCents: 0, valueCents: 0, pricedValueCents: 0,
-      fallbackValueCents: 0, pending: 0, source: "" },
+      fallbackValueCents: 0, pending: 0, unverified: 0, source: "" },
     sets: [], entries: [], dex: [], regions: REGIONS, defaultPicks: {}, defaultBinders: [], hasTypes: false, history: null, dexSets: [],
     ownedDex: {}, completion: {} };
   var degraded = "";

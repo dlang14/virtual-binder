@@ -117,7 +117,12 @@ class CardCatalog:
 
     @staticmethod
     def tcgplayer_id_in(detail: Optional[dict]) -> Optional[str]:
-        """TCGplayer product id from a TCGdex card's pricing block (the same id under every printing)."""
+        """TCGplayer product id of a TCGdex card's plain printing: its unstamped, standard-size variant when TCGdex lists
+        variants (stamped ones are other products), else the pricing block."""
+        for v in (detail or {}).get("variants_detailed") or []:
+            pid = (v.get("thirdParty") or {}).get("tcgplayer")
+            if pid and not v.get("stamp") and v.get("size") in (None, "standard"):
+                return str(pid)
         tp = ((detail or {}).get("pricing") or {}).get("tcgplayer") or {}
         for v in tp.values():
             if isinstance(v, dict) and v.get("productId"):
