@@ -1,0 +1,19 @@
+version = 1
+revision = 3
+requires-python = "==3.12.*"
+
+[manifest]
+members = [
+    "vb-hosted",
+    "virtual-binder",
+]
+
+[[package]]
+name = "vb-hosted"
+version = "0.0.1"
+source = { editable = "hosted" }
+
+[[package]]
+name = "virtual-binder"
+version = "0.0.1"
+source = { virtual = "." }

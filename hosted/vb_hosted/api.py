@@ -1,0 +1,216 @@
+"""The website's API Lambda. Same routes as scripts/serve.py (so add.js works unchanged), plus account, upload and admin routes.
+
+    GET    /api/health                               no sign-in
+    GET    /api/me                                   groups, daily limits, build state
+    GET    /api/build/status
+    GET    /api/collection/view                      {"url"}: a short presigned link to this user's binder-data.js
+    POST   /api/collection/upload  {"filename", "csv"}   replace the collection with a PriceCharting export (USER: counts as a refresh)
+    POST   /api/refresh                              re-price the collection (USER: daily limit)
+    GET    /api/catalog/search?q=&set=&number=&offset=
+    POST   /api/collection/entries {"cardId", "condition", "qty", "notes", "printing"}
+    PATCH  /api/collection/entries/<row key>  {"condition"?, "qty"?}
+    DELETE /api/collection/entries/<row key>
+    GET    /api/binders  /  PUT /api/binders {"store"}   My Binders, saved per user
+    GET    /api/admin/users                          ADMIN only
+    POST   /api/admin/users/<username>/disable|enable  ADMIN only
+
+API Gateway's JWT authorizer guards every route but /api/health; the handler still checks the token use, the client and
+the group, and refuses users an admin turned off (their access token stays valid until it expires, so this check matters).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import traceback
+import urllib.parse
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, Optional
+
+from . import SCRIPTS, auth, csvupload, keys
+from .builds import Builds
+from .limits import DailyLimits
+from .rest import HttpError, Request, error, respond
+from .settings import Settings
+from .storage import Conflict
+
+sys.path.insert(0, SCRIPTS)
+from manage import ServiceError  # noqa: E402
+import serve  # noqa: E402  (scripts/serve.py: make_service is the local server's own wiring)
+
+ENTRIES = "/api/collection/entries/"
+ADMIN_USER = re.compile(r"^/api/admin/users/([A-Za-z0-9@._+-]{1,128})/(disable|enable)$")
+JSON_LIMIT = 64_000
+BINDERS_LIMIT = 350_000
+
+
+class App:
+    def __init__(self, settings: Settings, table, objects, directory, invoker, clock: Callable[[], float] = time.time,
+                 catalog_cache: Optional[str] = None):
+        self.s, self.table, self.objects, self.directory, self.clock = settings, table, objects, directory, clock
+        self.builds = Builds(table, invoker, clock)
+        self.limits = DailyLimits(table, {"refresh": settings.refresh_daily_limit, "change": settings.change_daily_limit}, clock)
+        self.catalog_cache = catalog_cache or os.path.join(tempfile.gettempdir(), "vb-catalog")
+
+    # ---- entry point ----
+    def handle(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            req = Request.from_event(event)
+            if (req.method, req.path) == ("GET", "/api/health"):
+                return respond(200, {"ok": True})
+            p = auth.principal(event, self.s.client_id)
+            if self.table.profile_disabled(p.sub):
+                raise HttpError(403, "your access has been turned off")
+            return respond(200, self.route(p, req))
+        except (HttpError, ServiceError) as e:
+            return error(e.status, str(e))
+        except Exception:
+            traceback.print_exc()
+            return error(500, "unexpected error")
+
+    def route(self, p: auth.Principal, req: Request) -> Any:
+        m, path = req.method, req.path
+        if (m, path) == ("GET", "/api/me"):
+            return self.me(p)
+        if (m, path) == ("GET", "/api/build/status"):
+            return self.builds.status(p.sub)
+        if (m, path) == ("GET", "/api/collection/view"):
+            return self.view(p)
+        if (m, path) == ("POST", "/api/collection/upload"):
+            return self.upload(p, req.json(self.s.upload_max_bytes * 2 + 10_000))
+        if (m, path) == ("POST", "/api/refresh"):
+            req.json(JSON_LIMIT)
+            self.limits.consume(p, "refresh")
+            return {"build": self.builds.request(p.sub, "full"), "limits": self._limits(p)}
+        if (m, path) == ("GET", "/api/catalog/search"):
+            q = req.query
+            try:
+                offset = max(int(q.get("offset", 0) or 0), 0)
+            except ValueError:
+                raise HttpError(400, "offset must be a number") from None
+            return self._service(os.path.join(tempfile.gettempdir(), "vb-none.csv"), os.devnull).search(
+                q.get("q", ""), q.get("set", ""), q.get("number", ""), offset=offset)
+        if (m, path) == ("POST", ENTRIES.rstrip("/")):
+            b = req.json(JSON_LIMIT)
+            return self.change(p, lambda svc: svc.add(b.get("cardId", ""), b.get("condition"), b.get("qty", 1),
+                                                      str(b.get("notes") or ""), b.get("printing") or None))
+        if path.startswith(ENTRIES) and m in ("PATCH", "DELETE"):
+            key = urllib.parse.unquote(path[len(ENTRIES):])
+            if m == "PATCH":
+                b = req.json(JSON_LIMIT)
+                return self.change(p, lambda svc: svc.update(key, b.get("condition"), b.get("qty")))
+            return self.change(p, lambda svc: (svc.remove(key), {"removed": key})[1])
+        if (m, path) == ("GET", "/api/binders"):
+            text = self.table.get_binders(p.sub)
+            return {"store": json.loads(text) if text else None}
+        if (m, path) == ("PUT", "/api/binders"):
+            return self.save_binders(p, req.json(BINDERS_LIMIT))
+        if (m, path) == ("GET", "/api/admin/users"):
+            auth.require_admin(p)
+            users = sorted(self.directory.list_users(), key=lambda u: (u.get("email") or u["username"]).lower())
+            return {"users": users, "me": p.sub}
+        hit = ADMIN_USER.match(path)
+        if hit and m == "POST":
+            auth.require_admin(p)
+            return self.set_access(p, hit.group(1), hit.group(2) == "enable")
+        raise HttpError(404, "no such route")
+
+    # ---- account ----
+    def _limits(self, p: auth.Principal) -> dict:
+        return {k: u.to_json() for k, u in self.limits.usage(p).items()}
+
+    def me(self, p: auth.Principal) -> dict:
+        return {"username": p.username, "groups": sorted(p.groups), "isAdmin": p.is_admin, "limits": self._limits(p),
+                "hasCollection": self.objects.get(keys.collection(p.sub)) is not None, "build": self.builds.status(p.sub)}
+
+    def view(self, p: auth.Principal) -> dict:
+        key = keys.view(p.sub)
+        blob = self.objects.get(key)
+        if blob is not None:
+            return {"url": self.objects.presign(key, self.s.view_url_seconds), "builtAt": blob.modified}
+        status = self.builds.status(p.sub)
+        if status["state"] != "running":   # a new account: build the empty page (no price requests)
+            status = self.builds.request(p.sub, "change")
+        return {"url": None, "build": status}
+
+    def upload(self, p: auth.Principal, body: dict) -> dict:
+        up = csvupload.parse(body.get("csv"), self.s.upload_max_bytes, self.s.upload_max_rows)
+        self.limits.consume(p, "refresh")
+        data = up.text.encode("utf-8")
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.clock()))
+        try:
+            self.objects.put(keys.upload(p.sub, stamp), data, "text/csv; charset=utf-8", if_absent=True)
+        except Conflict:
+            raise HttpError(409, "an upload is already in progress; try again in a moment") from None
+        self.objects.put(keys.collection(p.sub), data, "text/csv; charset=utf-8")
+        return {"rows": up.rows, "cards": up.cards, "sets": up.sets, "build": self.builds.request(p.sub, "full"),
+                "limits": self._limits(p)}
+
+    def save_binders(self, p: auth.Principal, body: dict) -> dict:
+        store = body.get("store")
+        if not isinstance(store, dict) or not isinstance(store.get("binders", []), list):
+            raise HttpError(400, "expected {\"store\": {\"binders\": [...]}}")
+        self.table.put_binders(p.sub, json.dumps(store, separators=(",", ":")), int(self.clock()))
+        return {"saved": True}
+
+    # ---- collection changes: the local service on a temp copy of the user's CSV, saved back if nobody else wrote it ----
+    def _service(self, csv_path: str, ids_path: str, on_change: Callable[[], None] = lambda: None):
+        return serve.make_service(csv_path, ids_path, self.catalog_cache, SimpleNamespace(request=on_change))
+
+    def change(self, p: auth.Principal, op: Callable[[Any], dict]) -> dict:
+        self.limits.check(p, "change")
+        with tempfile.TemporaryDirectory(prefix="vb-") as tmp:
+            csv_path, ids_path = os.path.join(tmp, "collection.csv"), os.path.join(tmp, "tcgplayer_ids.json")
+            cur, ids = self.objects.get(keys.collection(p.sub)), self.objects.get(keys.SHARED_IDS)
+            for blob, path in ((cur, csv_path), (ids, ids_path)):
+                if blob is not None:
+                    with open(path, "wb") as f:
+                        f.write(blob.data)
+            ids_before = ids.data if ids else None
+            changed = []
+            result = op(self._service(csv_path, ids_path, lambda: changed.append(True)))
+            if not changed:
+                return result
+            with open(csv_path, "rb") as f:
+                data = f.read()
+            try:
+                self.objects.put(keys.collection(p.sub), data, "text/csv; charset=utf-8",
+                                 if_match=cur.etag if cur else None, if_absent=cur is None)
+            except Conflict:
+                raise HttpError(409, "your collection changed somewhere else; reload the page and try again") from None
+            if os.path.exists(ids_path):
+                with open(ids_path, "rb") as f:
+                    new_ids = f.read()
+                if new_ids != ids_before:
+                    self.objects.put(keys.SHARED_IDS, new_ids, "application/json")
+            self.limits.consume(p, "change")
+            return {**result, "build": self.builds.request(p.sub, "change")}
+
+    # ---- admin ----
+    def set_access(self, p: auth.Principal, username: str, enabled: bool) -> dict:
+        user = self.directory.get_user(username)
+        if not user:
+            raise HttpError(404, "no such user")
+        if user["sub"] == p.sub:
+            raise HttpError(400, "you can't turn off your own access")
+        if enabled:
+            self.directory.enable(username)
+        else:
+            self.directory.disable(username)
+        self.table.set_disabled(user["sub"], not enabled, int(self.clock()))
+        return {"username": username, "enabled": enabled}
+
+
+_app: Optional[App] = None
+
+
+def handler(event, context):
+    global _app
+    if _app is None:
+        from .aws import CognitoDirectory, DynamoTable, LambdaInvoker, S3Objects
+        s = Settings.from_env()
+        _app = App(s, DynamoTable(s.table_name), S3Objects(s.bucket_name), CognitoDirectory(s.user_pool_id), LambdaInvoker(s.builder_function))
+    return _app.handle(event)

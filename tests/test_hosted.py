@@ -1,0 +1,530 @@
+"""Tests for the hosted app's Lambdas (hosted/vb_hosted): auth and group guards, daily limits, CSV upload, builds,
+API routes, admin revoke and the page builder. In-memory storage only: no AWS, no network, fake cards and users.
+
+Run:  python3 -m unittest discover -s tests -v
+"""
+import base64
+import contextlib
+import csv
+import io
+import json
+import os
+import sys
+import tarfile
+import tempfile
+import unittest
+import urllib.parse
+from types import SimpleNamespace
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "hosted"))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+
+from vb_hosted import auth, csvupload, keys  # noqa: E402
+from vb_hosted.api import App  # noqa: E402
+from vb_hosted.builder import Builder  # noqa: E402
+from vb_hosted.builds import Builds  # noqa: E402
+from vb_hosted.limits import DailyLimits  # noqa: E402
+from vb_hosted.rest import HttpError  # noqa: E402
+from vb_hosted.settings import Settings  # noqa: E402
+from vb_hosted.storage import Conflict, MemoryDirectory, MemoryObjects, MemorySecrets, MemoryTable, RecordingInvoker  # noqa: E402
+from test_manage import PAGES, ROW  # noqa: E402
+from manage import COLUMNS, row_keys  # noqa: E402
+
+CLIENT = "client-1"
+DAY = 1_795_000_000   # a fixed UTC instant (2026-11-17)
+
+
+def claims(sub="sub-user", groups="[USER]", token_use="access", client=CLIENT):
+    c = {"sub": sub, "username": sub, "token_use": token_use, "client_id": client}
+    if groups is not None:
+        c["cognito:groups"] = groups
+    return c
+
+
+def event(method, path, body=None, query=None, raw=None, ctype="application/json", **who):
+    e = {"rawPath": path, "requestContext": {"http": {"method": method}, "authorizer": {"jwt": {"claims": claims(**who)}}},
+         "headers": {"content-type": ctype} if ctype else {}, "queryStringParameters": query or {}}
+    if body is not None or raw is not None:
+        e["body"] = raw if raw is not None else json.dumps(body)
+    return e
+
+
+def export_csv(rows):
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=COLUMNS, lineterminator="\n")
+    w.writeheader()
+    w.writerows(rows)
+    return buf.getvalue()
+
+
+class Clock:
+    def __init__(self, t=DAY):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+# ---- auth ----
+class Auth(unittest.TestCase):
+    def test_groups_in_every_shape_api_gateway_sends(self):
+        for raw in ("[ADMIN USER]", '["ADMIN","USER"]', "ADMIN,USER", ["ADMIN", "USER"], "[ADMIN, USER]"):
+            self.assertEqual(auth.parse_groups(raw), {"ADMIN", "USER"}, raw)
+        self.assertEqual(auth.parse_groups(None), frozenset())
+        self.assertEqual(auth.parse_groups("[]"), frozenset())
+
+    def test_a_user_access_token_for_our_client(self):
+        p = auth.principal(event("GET", "/api/me"), CLIENT)
+        self.assertEqual((p.sub, p.is_admin), ("sub-user", False))
+        self.assertTrue(auth.principal(event("GET", "/api/me", groups="[ADMIN]"), CLIENT).is_admin)
+
+    def test_refuses_missing_wrong_or_groupless_tokens(self):
+        cases = [(event("GET", "/x", sub=""), 401), (event("GET", "/x", token_use="id"), 401),
+                 (event("GET", "/x", client="other-client"), 401), (event("GET", "/x", groups=None), 403),
+                 (event("GET", "/x", groups="[FRIENDS]"), 403), ({"requestContext": {}}, 401)]
+        for e, status in cases:
+            with self.assertRaises(HttpError) as cm:
+                auth.principal(e, CLIENT)
+            self.assertEqual(cm.exception.status, status)
+
+    def test_require_admin(self):
+        auth.require_admin(auth.Principal("a", "a", frozenset({"ADMIN"})))
+        with self.assertRaises(HttpError) as cm:
+            auth.require_admin(auth.Principal("u", "u", frozenset({"USER"})))
+        self.assertEqual(cm.exception.status, 403)
+
+
+# ---- daily limits ----
+class Limits(unittest.TestCase):
+    USER = auth.Principal("u1", "u1", frozenset({"USER"}))
+    ADMIN = auth.Principal("a1", "a1", frozenset({"ADMIN"}))
+
+    def setUp(self):
+        self.clock = Clock()
+        self.limits = DailyLimits(MemoryTable(), {"refresh": 3, "change": 100}, self.clock)
+
+    def test_a_user_gets_three_refreshes_a_day(self):
+        for n in (1, 2, 3):
+            self.assertEqual(self.limits.consume(self.USER, "refresh").used, n)
+        with self.assertRaises(HttpError) as cm:
+            self.limits.consume(self.USER, "refresh")
+        self.assertEqual(cm.exception.status, 429)
+        self.assertIn("3 price refreshes", str(cm.exception))
+        self.assertEqual(self.limits.usage(self.USER)["refresh"].to_json(), {"used": 3, "limit": 3, "remaining": 0})
+
+    def test_the_count_resets_on_the_next_utc_day(self):
+        for _ in range(3):
+            self.limits.consume(self.USER, "refresh")
+        self.clock.t += 86400
+        self.assertEqual(self.limits.consume(self.USER, "refresh").used, 1)
+
+    def test_an_admin_has_no_limit_but_is_still_counted(self):
+        for _ in range(10):
+            self.limits.consume(self.ADMIN, "refresh")
+        self.assertEqual(self.limits.usage(self.ADMIN)["refresh"].to_json(), {"used": 10, "limit": None, "remaining": None})
+
+    def test_users_are_counted_separately(self):
+        other = auth.Principal("u2", "u2", frozenset({"USER"}))
+        for _ in range(3):
+            self.limits.consume(self.USER, "refresh")
+        self.assertEqual(self.limits.consume(other, "refresh").used, 1)
+
+    def test_check_does_not_count(self):
+        self.limits.check(self.USER, "change")
+        self.assertEqual(self.limits.usage(self.USER)["change"].used, 0)
+
+
+# ---- CSV upload ----
+class Upload(unittest.TestCase):
+    def test_a_pricecharting_export_is_kept_exactly_as_uploaded(self):
+        graded = dict(ROW, id="1002", **{"grading-company": "PSA", "condition-string": "9", "notes": ""})
+        text = export_csv([ROW, graded])
+        up = csvupload.parse("\ufeff" + text, 1_000_000, 100)
+        self.assertEqual(up.text, text)   # BOM dropped, nothing else touched
+        self.assertEqual((up.rows, up.cards, up.sets), (2, 6, 1))
+
+    def test_the_real_sample_file_parses(self):
+        with open(os.path.join(ROOT, "data", "sample-collection.csv"), encoding="utf-8") as f:
+            self.assertGreater(csvupload.parse(f.read(), 1_000_000, 5000).rows, 0)
+
+    def test_a_header_only_export_is_an_empty_collection(self):
+        self.assertEqual(csvupload.parse(",".join(COLUMNS) + "\n", 1000, 10).rows, 0)
+
+    def test_refuses_what_the_build_would_choke_on(self):
+        bad_price = export_csv([dict(ROW, **{"price-in-pennies": "$9.00"})])
+        cases = [("", 400, "empty"), ("name,set\nPikachu,Base\n", 400, "missing columns"), (bad_price, 400, "row 2"),
+                 (export_csv([ROW] * 3), 413, "more than 2 rows"), ("x" * 50 + "\n", 413, "larger than"),
+                 (export_csv([dict(ROW, id="")]), 400, "no id")]
+        for text, status, msg in cases:
+            with self.assertRaises(HttpError, msg=msg) as cm:
+                csvupload.parse(text, 40 if status == 413 and "larger" in msg else 1_000_000, 2)
+            self.assertEqual(cm.exception.status, status, msg)
+            self.assertIn(msg.split()[0], str(cm.exception), msg)
+
+    def test_blank_lines_are_skipped(self):
+        text = export_csv([ROW]) + ",,,,,,,,,,,,,,,\n"
+        self.assertEqual(csvupload.parse(text, 1_000_000, 10).rows, 1)
+
+
+# ---- builds: one at a time per user, changes fold into one more ----
+class BuildQueue(unittest.TestCase):
+    def setUp(self):
+        self.table, self.inv, self.clock = MemoryTable(), RecordingInvoker(), Clock()
+        self.builds = Builds(self.table, self.inv, self.clock)
+
+    def test_first_request_starts_a_build_the_rest_queue_one_more(self):
+        self.assertEqual(self.builds.request("u1", "change")["state"], "running")
+        self.builds.request("u1", "change")
+        self.builds.request("u1", "change")
+        self.assertEqual(self.inv.calls, [{"sub": "u1", "mode": "change"}])
+        self.assertEqual(self.table.build_finish("u1", {"ok": True}, 1), "change")   # one more build
+        self.assertIsNone(self.table.build_finish("u1", {"ok": True}, 2))
+        self.assertEqual(self.builds.status("u1")["state"], "idle")
+        self.assertEqual(self.builds.status("u1")["builds"], 2)
+
+    def test_a_queued_full_build_wins(self):
+        self.builds.request("u1", "change")
+        self.builds.request("u1", "full")
+        self.builds.request("u1", "change")
+        self.assertEqual(self.table.build_finish("u1", {"ok": True}, 1), "full")
+
+    def test_a_build_that_could_not_start_does_not_stay_running(self):
+        def boom(payload):
+            raise RuntimeError("lambda down")
+        builds = Builds(self.table, RecordingInvoker(boom), self.clock)
+        with self.assertRaises(HttpError) as cm:
+            builds.request("u1", "full")
+        self.assertEqual(cm.exception.status, 503)
+        self.assertEqual(builds.status("u1")["state"], "idle")
+
+    def test_a_stuck_build_is_restarted(self):
+        self.builds.request("u1", "change")
+        self.clock.t += 21 * 60
+        self.builds.request("u1", "full")
+        self.assertEqual(len(self.inv.calls), 2)
+
+
+# ---- the API ----
+class Api(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        cache = os.path.join(self.tmp.name, "catalog")
+        os.makedirs(cache)
+        for name, data in PAGES.items():
+            with open(os.path.join(cache, name), "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        self.clock = Clock()
+        self.table, self.objects, self.inv = MemoryTable(), MemoryObjects(self.clock), RecordingInvoker()
+        self.directory = MemoryDirectory([
+            {"username": "sub-admin", "sub": "sub-admin", "email": "admin@example.test", "status": "CONFIRMED", "enabled": True, "groups": ["ADMIN"]},
+            {"username": "sub-user", "sub": "sub-user", "email": "friend@example.test", "status": "FORCE_CHANGE_PASSWORD", "enabled": True, "groups": ["USER"]},
+        ])
+        self.app = App(Settings(client_id=CLIENT, refresh_daily_limit=3, change_daily_limit=2), self.table, self.objects,
+                       self.directory, self.inv, self.clock, catalog_cache=cache)
+
+    def call(self, *a, **kw):
+        r = self.app.handle(event(*a, **kw))
+        return r["statusCode"], json.loads(r["body"])
+
+    def finish_builds(self, sub="sub-user"):
+        while self.table.build_finish(sub, {"ok": True}, 0):
+            pass
+
+    def test_health_needs_no_sign_in_everything_else_does(self):
+        self.assertEqual(self.app.handle({"rawPath": "/api/health", "requestContext": {"http": {"method": "GET"}}})["statusCode"], 200)
+        self.assertEqual(self.app.handle({"rawPath": "/api/me", "requestContext": {"http": {"method": "GET"}}})["statusCode"], 401)
+        self.assertEqual(self.call("GET", "/api/nope")[0], 404)
+
+    def test_me_shows_groups_and_limits(self):
+        status, me = self.call("GET", "/api/me")
+        self.assertEqual(status, 200)
+        self.assertEqual((me["isAdmin"], me["hasCollection"]), (False, False))
+        self.assertEqual(me["limits"]["refresh"], {"used": 0, "limit": 3, "remaining": 3})
+        _, admin = self.call("GET", "/api/me", sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual((admin["isAdmin"], admin["limits"]["refresh"]["limit"]), (True, None))
+
+    def test_upload_replaces_the_collection_keeps_the_raw_file_and_starts_a_full_build(self):
+        text = export_csv([ROW])
+        status, out = self.call("POST", "/api/collection/upload", {"filename": "export.csv", "csv": text})
+        self.assertEqual(status, 200, out)
+        self.assertEqual((out["rows"], out["cards"], out["build"]["state"]), (1, 3, "running"))
+        self.assertEqual(self.objects.get(keys.collection("sub-user")).data.decode(), text)
+        self.assertEqual(len(self.objects.keys("uploads/sub-user/")), 1)
+        self.assertEqual(self.inv.calls, [{"sub": "sub-user", "mode": "full"}])
+        self.assertEqual(out["limits"]["refresh"]["used"], 1)
+
+    def test_a_bad_upload_costs_nothing(self):
+        status, out = self.call("POST", "/api/collection/upload", {"csv": "a,b\n1,2\n"})
+        self.assertEqual(status, 400)
+        self.assertIn("PriceCharting", out["error"])
+        self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["refresh"]["used"], 0)
+        self.assertEqual(self.objects.keys(""), [])
+
+    def test_a_user_gets_three_refreshes_an_admin_unlimited(self):
+        for _ in range(3):
+            self.assertEqual(self.call("POST", "/api/refresh", {})[0], 200)
+        status, out = self.call("POST", "/api/refresh", {})
+        self.assertEqual(status, 429)
+        self.assertIn("reset at midnight UTC", out["error"])
+        for _ in range(6):
+            self.assertEqual(self.call("POST", "/api/refresh", {}, sub="sub-admin", groups="[ADMIN]")[0], 200)
+
+    def test_writes_must_be_json(self):
+        self.assertEqual(self.call("POST", "/api/refresh", raw="x=1", ctype="application/x-www-form-urlencoded")[0], 415)
+        self.assertEqual(self.call("POST", "/api/refresh", raw="{nope")[0], 400)
+        e = event("POST", "/api/refresh", raw=base64.b64encode(b"{}").decode())
+        e["isBase64Encoded"] = True
+        self.assertEqual(self.app.handle(e)["statusCode"], 200)
+
+    def test_view_builds_a_new_accounts_empty_page_then_links_to_it(self):
+        status, out = self.call("GET", "/api/collection/view")
+        self.assertEqual((status, out["url"], out["build"]["state"]), (200, None, "running"))
+        self.assertEqual(self.inv.calls, [{"sub": "sub-user", "mode": "change"}])
+        self.call("GET", "/api/collection/view")
+        self.assertEqual(len(self.inv.calls), 1)   # no second build while one runs
+        self.objects.put(keys.view("sub-user"), b"window.BINDER_DATA={};", "text/javascript")
+        self.assertTrue(self.call("GET", "/api/collection/view")[1]["url"].startswith("memory://users/sub-user/binder-data.js"))
+
+    def test_search_add_edit_remove_through_the_local_service(self):
+        status, found = self.call("GET", "/api/catalog/search", query={"q": "Testmon", "set": "Test Set"})
+        self.assertEqual((status, [c["id"] for c in found["results"]]), (200, ["ts-1", "ts-2"]))
+        status, added = self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "LP", "qty": 2})
+        self.assertEqual(status, 200, added)
+        rows = list(csv.DictReader(io.StringIO(self.objects.get(keys.collection("sub-user")).data.decode())))
+        self.assertEqual([(r["product-name"], r["quantity"], r["notes"]) for r in rows], [("Testmon #1", "2", "LP")])
+        self.assertIn("9", self.objects.get(keys.SHARED_IDS).data.decode())   # the TCGplayer id, shared for everyone's builds
+        self.assertEqual(self.inv.calls[-1], {"sub": "sub-user", "mode": "change"})
+        self.finish_builds()
+        key = urllib.parse.quote(row_keys(rows)[0], safe="")
+        status, _ = self.call("PATCH", "/api/collection/entries/" + key, {"qty": 3})
+        self.assertEqual(status, 200)
+        status, out = self.call("DELETE", "/api/collection/entries/" + key, ctype=None)
+        self.assertEqual(status, 429)   # change limit is 2 in this test
+        self.assertIn("2 collection changes", out["error"])
+        status, _ = self.call("DELETE", "/api/collection/entries/" + key, ctype=None, sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual(status, 404)   # the admin has no such row: users never see each other's collection
+
+    def test_a_refused_change_is_not_counted(self):
+        status, _ = self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "XX", "qty": 1})
+        self.assertEqual(status, 400)
+        self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["change"]["used"], 0)
+
+    def test_two_tabs_changing_at_once_do_not_lose_a_row(self):
+        self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "NM", "qty": 1})
+        real = self.app._service
+
+        def racing(*a, **kw):   # another tab saves while this request is working
+            self.objects.put(keys.collection("sub-user"), self.objects.get(keys.collection("sub-user")).data + b"", "text/csv")
+            return real(*a, **kw)
+        self.app._service = racing
+        status, out = self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "LP", "qty": 1}, sub="sub-user")
+        self.assertEqual(status, 200, out)   # same bytes: same etag, so no conflict
+        self.objects.put(keys.collection("sub-user"), b"id\n", "text/csv")
+
+        def racing2(*a, **kw):
+            self.objects.put(keys.collection("sub-user"), b"id,other\n", "text/csv")
+            return real(*a, **kw)
+        self.app._service = racing2
+        status, out = self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "LP", "qty": 1}, sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual(status, 200)   # the admin's own file, untouched by the race on the user's file
+        self.objects.put(keys.collection("sub-admin"), b"x", "text/csv")
+        self.app._service = lambda *a, **kw: (self.objects.put(keys.collection("sub-admin"), b"y", "text/csv"), real(*a, **kw))[1]
+        status, out = self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "LP", "qty": 1}, sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual(status, 409)
+        self.assertEqual(self.objects.get(keys.collection("sub-admin")).data, b"y")
+
+    def test_binders_are_saved_per_user(self):
+        store = {"binders": [{"id": "b1", "name": "Eeveelutions", "slots": []}], "active": "b1"}
+        self.assertEqual(self.call("PUT", "/api/binders", {"store": store})[0], 200)
+        self.assertEqual(self.call("GET", "/api/binders")[1]["store"], store)
+        self.assertIsNone(self.call("GET", "/api/binders", sub="sub-admin", groups="[ADMIN]")[1]["store"])
+        self.assertEqual(self.call("PUT", "/api/binders", {"store": "nope"})[0], 400)
+
+    def test_admin_routes_are_admin_only(self):
+        for method, path in (("GET", "/api/admin/users"), ("POST", "/api/admin/users/sub-admin/disable")):
+            status, out = self.call(method, path, {} if method == "POST" else None)
+            self.assertEqual((status, out["error"]), (403, "admins only"), path)
+        self.assertTrue(self.directory.users["sub-admin"]["enabled"])
+        status, out = self.call("GET", "/api/admin/users", sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual(status, 200)
+        self.assertEqual([u["email"] for u in out["users"]], ["admin@example.test", "friend@example.test"])
+        self.assertEqual(out["me"], "sub-admin")
+
+    def test_revoking_access_disables_signs_out_and_blocks_the_live_token(self):
+        self.assertEqual(self.call("GET", "/api/me")[0], 200)
+        status, out = self.call("POST", "/api/admin/users/sub-user/disable", {}, sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual((status, out["enabled"]), (200, False))
+        self.assertFalse(self.directory.users["sub-user"]["enabled"])
+        self.assertEqual(self.directory.signed_out, ["sub-user"])
+        status, out = self.call("GET", "/api/me")   # the user's access token is still unexpired
+        self.assertEqual((status, out["error"]), (403, "your access has been turned off"))
+        self.assertEqual(self.call("POST", "/api/admin/users/sub-user/enable", {}, sub="sub-admin", groups="[ADMIN]")[0], 200)
+        self.assertTrue(self.directory.users["sub-user"]["enabled"])
+        self.assertEqual(self.call("GET", "/api/me")[0], 200)
+
+    def test_an_admin_cannot_lock_themselves_out_or_touch_unknown_users(self):
+        self.assertEqual(self.call("POST", "/api/admin/users/sub-admin/disable", {}, sub="sub-admin", groups="[ADMIN]")[0], 400)
+        self.assertEqual(self.call("POST", "/api/admin/users/nobody/disable", {}, sub="sub-admin", groups="[ADMIN]")[0], 404)
+        self.assertEqual(self.call("POST", "/api/admin/users/..%2F/disable", {}, sub="sub-admin", groups="[ADMIN]")[0], 404)
+
+    def test_unexpected_errors_do_not_leak_details(self):
+        self.table.profile_disabled = lambda sub: 1 / 0
+        with contextlib.redirect_stderr(io.StringIO()):
+            status, out = self.call("GET", "/api/me")
+        self.assertEqual((status, out), (500, {"error": "unexpected error"}))
+
+
+# ---- the page builder ----
+class FakeBuild:
+    """Stands in for `python3 scripts/build.py`: writes what the real build writes, records how it was called."""
+
+    def __init__(self, root, code=0, out="12 rows in collection.csv\n"):
+        self.root, self.code, self.out, self.calls = root, code, out, []
+
+    def __call__(self, args, cwd, env, capture_output, text, timeout):
+        csv_path = args[2]
+        with open(csv_path, encoding="utf-8") as f:
+            rows = f.read()
+        self.calls.append(SimpleNamespace(args=args, env=env, csv=rows,
+                                          history=sorted(os.listdir(os.path.join(self.root, "data", "history", "collection")))))
+        if self.code == 0:
+            with open(os.path.join(self.root, "binder-data.js"), "w", encoding="utf-8") as f:
+                f.write("window.BINDER_DATA = " + json.dumps({"rows": rows.count("\n")}) + ";")
+            if "--no-history" not in args:
+                with open(os.path.join(self.root, "data", "history", "collection", "2026-11-17.json"), "w") as f:
+                    f.write("{}")
+            cache = os.path.join(self.root, "data", "cache")
+            for name in ("dexset_en_base1.json", "pc_123.json", "completion_sets.json"):
+                with open(os.path.join(cache, name), "w") as f:
+                    f.write("[]")
+        return SimpleNamespace(returncode=self.code, stdout=self.out, stderr="")
+
+
+class PageBuilder(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "vb")
+        self.table, self.objects = MemoryTable(), MemoryObjects()
+        self.run = FakeBuild(self.root)
+        self.secrets = MemorySecrets({"arn:jt": "jt-secret", "arn:pp": "pp-secret"})
+        self.builder = Builder(Settings(justtcg_secret_arn="arn:jt", pkmnprices_secret_arn="arn:pp", full_max_justtcg=30),
+                               self.table, self.objects, self.secrets, root=self.root, run=self.run)
+
+    def start(self, sub, mode):
+        self.table.build_try_start(sub, mode, 0, 1200)
+        return self.builder.handle(sub, mode)
+
+    def test_a_full_build_of_an_uploaded_collection(self):
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+        [r] = self.start("u1", "full")
+        self.assertEqual((r["ok"], r["mode"]), (True, "full"))
+        call = self.run.calls[0]
+        self.assertIn("--no-pc-photos", call.args)
+        self.assertEqual(call.args[call.args.index("--max-justtcg-requests") + 1], "30")
+        self.assertNotIn("--price-new-only", call.args)
+        self.assertIn(b"BINDER_DATA", self.objects.get(keys.view("u1")).data)
+        self.assertEqual(self.objects.keys(keys.history("u1")), ["users/u1/history/2026-11-17.json"])
+        self.assertEqual(self.table.build_status("u1")["state"], "idle")
+
+    def test_a_change_build_prices_only_new_cards_with_a_small_budget(self):
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+        self.start("u1", "change")
+        args = self.run.calls[0].args
+        self.assertIn("--price-new-only", args)
+        self.assertEqual(args[args.index("--max-justtcg-requests") + 1], "3")
+
+    def test_api_keys_go_only_into_the_build_environment(self):
+        self.start("u1", "change")
+        env = self.run.calls[0].env
+        self.assertEqual((env["JUSTTCG_API_KEY"], env["PKMNPRICES_API_KEY"]), ("jt-secret", "pp-secret"))
+        self.assertNotIn("jt-secret", json.dumps(self.table.builds) + repr(self.objects.items))
+
+    def test_no_key_set_yet_means_no_key_in_the_environment(self):
+        self.builder.secrets = MemorySecrets({})
+        os.environ["JUSTTCG_API_KEY"] = "stray"
+        self.addCleanup(os.environ.pop, "JUSTTCG_API_KEY", None)
+        self.start("u1", "change")
+        self.assertNotIn("JUSTTCG_API_KEY", self.run.calls[0].env)
+
+    def test_a_warm_container_never_shows_one_user_another_users_cards(self):
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+        self.objects.put(keys.history("u1") + "2026-11-01.json", b"{}", "application/json")
+        self.start("u1", "full")
+        self.start("u2", "change")   # u2 has no collection yet
+        second = self.run.calls[1]
+        self.assertNotIn("Otherchu", second.csv)
+        self.assertEqual(second.csv.splitlines(), [",".join(COLUMNS)])
+        self.assertIn("--no-history", second.args)
+        self.assertEqual(second.history, [])
+        self.assertEqual(self.objects.keys(keys.history("u2")), [])
+        self.assertNotIn(b"Otherchu", self.objects.get(keys.view("u2")).data)
+
+    def test_the_users_value_history_is_restored_for_the_value_tab(self):
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+        self.objects.put(keys.history("u1") + "2026-11-01.json", b"{}", "application/json")
+        self.objects.put(keys.history("u1") + "../../escape.json", b"{}", "application/json")
+        self.start("u1", "full")
+        self.assertEqual(self.run.calls[0].history, ["2026-11-01.json"])
+
+    def test_only_the_shared_cache_is_shared(self):
+        self.start("u1", "change")
+        with tarfile.open(fileobj=io.BytesIO(self.objects.get(keys.SHARED_CACHE).data), mode="r:gz") as tar:
+            self.assertEqual(tar.getnames(), ["dexset_en_base1.json"])
+        fresh = Builder(self.builder.s, self.table, self.objects, self.secrets, root=os.path.join(self.tmp.name, "vb2"), run=FakeBuild(os.path.join(self.tmp.name, "vb2")))
+        fresh.table.build_try_start("u2", "change", 0, 1200)
+        fresh.handle("u2", "change")
+        self.assertIn("dexset_en_base1.json", os.listdir(os.path.join(self.tmp.name, "vb2", "data", "cache")))
+
+    def test_a_failed_build_reports_its_last_line_and_keeps_the_old_page(self):
+        self.objects.put(keys.view("u1"), b"old page", "text/javascript")
+        self.builder.run = FakeBuild(self.root, code=1, out="12 rows\nTraceback...\nValueError: bad row\n")
+        [r] = self.start("u1", "full")
+        self.assertEqual((r["ok"], r["message"]), (False, "ValueError: bad row"))
+        self.assertEqual(self.objects.get(keys.view("u1")).data, b"old page")
+        self.assertEqual(self.table.build_status("u1")["ok"], False)
+
+    def test_pending_prices_are_reported(self):
+        self.builder.run = FakeBuild(self.root, out="pricing: 4 row(s) wait on a price\n")
+        self.assertEqual(self.start("u1", "change")[0]["pending"], 4)
+
+    def test_changes_queued_during_a_build_run_in_the_same_invocation(self):
+        self.table.build_try_start("u1", "change", 0, 1200)
+        self.table.build_queue_again("u1", "full")
+        results = self.builder.handle("u1", "change")
+        self.assertEqual([r["mode"] for r in results], ["change", "full"])
+
+    def test_a_crash_is_a_failed_build_not_a_stuck_one(self):
+        def crash(*a, **kw):
+            raise OSError("disk full")
+        self.builder.run = crash
+        with contextlib.redirect_stderr(io.StringIO()):
+            [r] = self.start("u1", "change")
+        self.assertFalse(r["ok"])
+        self.assertEqual(self.table.build_status("u1")["state"], "idle")
+
+    def test_refuses_a_malformed_user_id(self):
+        with self.assertRaises(ValueError):
+            self.builder.handle("../u1", "full")
+
+
+class Storage(unittest.TestCase):
+    def test_conditional_puts(self):
+        o = MemoryObjects()
+        etag = o.put("k", b"1", "text/plain", if_absent=True)
+        with self.assertRaises(Conflict):
+            o.put("k", b"2", "text/plain", if_absent=True)
+        with self.assertRaises(Conflict):
+            o.put("k", b"2", "text/plain", if_match="stale")
+        o.put("k", b"2", "text/plain", if_match=etag)
+        self.assertEqual(o.get("k").data, b"2")
+
+    def test_settings_from_env(self):
+        s = Settings.from_env({"USER_POOL_CLIENT_ID": "c", "REFRESH_DAILY_LIMIT": "5", "CHANGE_DAILY_LIMIT": ""})
+        self.assertEqual((s.client_id, s.refresh_daily_limit, s.change_daily_limit), ("c", 5, 100))
+
+
+if __name__ == "__main__":
+    unittest.main()
