@@ -131,8 +131,13 @@ class App:
         return {k: u.to_json() for k, u in self.limits.usage(p).items()}
 
     def me(self, p: auth.Principal) -> dict:
+        try:
+            has = self.objects.exists(keys.collection(p.sub))
+        except Exception:   # still let them in (to upload or add cards); null means unknown
+            traceback.print_exc()
+            has = None
         return {"username": p.username, "groups": sorted(p.groups), "isAdmin": p.is_admin, "limits": self._limits(p),
-                "hasCollection": self.objects.get(keys.collection(p.sub)) is not None, "build": self.builds.status(p.sub)}
+                "hasCollection": has, "build": self.builds.status(p.sub)}
 
     def view(self, p: auth.Principal) -> dict:
         key = keys.view(p.sub)

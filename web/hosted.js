@@ -5,6 +5,7 @@
 (function () {
   "use strict";
   var C = window.VB_CONFIG || {};
+  var REGIONS = [{"key":"kanto","name":"Kanto","start":1,"end":151},{"key":"johto","name":"Johto","start":152,"end":251},{"key":"hoenn","name":"Hoenn","start":252,"end":386},{"key":"sinnoh","name":"Sinnoh","start":387,"end":493},{"key":"unova","name":"Unova","start":494,"end":649},{"key":"kalos","name":"Kalos","start":650,"end":721},{"key":"alola","name":"Alola","start":722,"end":809,"note":"Includes Meltan #808 and Melmetal #809"},{"key":"galar","name":"Galar","start":810,"end":905,"note":"Includes Hisui #899-905 (Wyrdeer to Enamorus)","sub":{"name":"Hisui","start":899,"end":905}},{"key":"paldea","name":"Paldea","start":906,"end":1025}];   // build.py's region list, for the empty fallback binder
   var RT_KEY = "vb.session.v1", BKEY = "virtualBinder.binders.v1", PKEY = "pokemonBinder.kantoPicks.v1";   // keys binders.js and app.js use
   var session = { access: null, exp: 0, refresh: null, email: "" }, me = null, refreshing = null;
   var realFetch = window.fetch.bind(window);
@@ -152,12 +153,37 @@
   }
 
   // ---- after sign-in: profile, saved binders and picks, page data, then the app ----
+  // If the profile or the page data can't be loaded, the app still opens on an empty binder, so a new
+  // user can upload a CSV or add cards. Signed-out or revoked users still go back to the sign-in screen.
+  var UNKNOWN = { used: 0, limit: null, remaining: null, unknown: true };
+  var EMPTY = { generated: "", source: "", totals: { rows: 0, cards: 0, valueCents: 0, matched: 0, unmatched: 0 },
+    pricing: { rows: 0, englishRows: 0, priced: 0, fallback: 0, skipped: 0, none: 0, pcValueCents: 0, valueCents: 0, pricedValueCents: 0,
+      fallbackValueCents: 0, pending: 0, source: "" },
+    sets: [], entries: [], dex: [], regions: REGIONS, defaultPicks: {}, defaultBinders: [], hasTypes: false, history: null, dexSets: [],
+    ownedDex: {}, completion: {} };
+  var degraded = "";
+  function fatal(e) { return !session.refresh || e.status === 401 || e.status === 403; }
   function boot() {
     busy("Loading your binder…");
-    api("GET", "/api/me").then(function (m) { me = m; return syncSaved(); }).then(loadView).catch(function (e) {
+    api("GET", "/api/me").catch(function (e) {
+      if (fatal(e)) throw e;
+      degraded = "Some of your account details didn't load (" + e.message + "). You can still upload a CSV or add cards.";
+      return { isAdmin: false, groups: [], hasCollection: null, limits: { refresh: UNKNOWN, change: UNKNOWN } };
+    }).then(function (m) {
+      me = m;
+      return syncSaved().catch(function (e) { if (fatal(e)) throw e; console.warn("saved binders and picks not loaded:", e.message); });
+    }).then(loadView).catch(function (e) {
+      if (!fatal(e)) return openEmpty(e);
       if (session.refresh) busy("Couldn't load your binder: " + e.message);
       else showLogin(/turned off/.test(e.message) ? "Your access has been turned off." : "");
     });
+  }
+  function openEmpty(e) {
+    if (appStarted) { busy("Couldn't open the site: " + e.message + ". Reload to try again."); return; }
+    console.warn("opening an empty binder:", e.message);
+    if (!window.BINDER_DATA) window.BINDER_DATA = EMPTY;
+    degraded = degraded || ("Your binder didn't load (" + e.message + "), so this is an empty one. Upload your PriceCharting CSV or add cards to get started.");
+    return loadApp().then(function () { window.VB.showTab("account"); });
   }
   function loadView(tries) {
     tries = tries || 0;
@@ -176,7 +202,9 @@
       document.body.appendChild(s);
     });
   }
+  var appStarted = false;
   function loadApp() {
+    appStarted = true;
     var tabs = document.querySelector(".tabs");
     tabs.insertAdjacentHTML("beforeend", '<button data-tab="account" role="tab">Account</button>' + (me.isAdmin ? '<button data-tab="admin" role="tab">Admin</button>' : ""));
     var foot = $("foot");
@@ -217,11 +245,12 @@
   }
 
   // ---- Account tab ----
-  function limitText(l) { return l.limit == null ? "no daily limit" : l.remaining + " of " + l.limit + " left today"; }
+  function limitText(l) { return l.unknown ? "today's count didn't load" : l.limit == null ? "no daily limit" : l.remaining + " of " + l.limit + " left today"; }
   function account() {
     var v = $("accountView"), r = me.limits.refresh;
     v.innerHTML = '<section class="vb-panel"><h2>Account</h2>' +
       '<p class="vb-who">Signed in as <b>' + esc(session.email) + "</b>" + (me.isAdmin ? ' <span class="vb-badge">Admin</span>' : "") + "</p>" +
+      (degraded ? '<p class="vb-err" role="alert">' + esc(degraded) + "</p>" : "") +
       '<div class="vb-box"><h3>Upload your PriceCharting collection</h3>' +
       '<p>On PriceCharting, open your collection and use <b>Export to CSV</b>, then pick that file here. ' +
       "It <b>replaces</b> your current collection, including cards you added on this site.</p>" +

@@ -30,6 +30,9 @@ class MemoryObjects:
     def get(self, key: str) -> Optional[Blob]:
         return self.items.get(key)
 
+    def exists(self, key: str) -> bool:
+        return key in self.items
+
     def put(self, key: str, data: bytes, content_type: str, if_match: Optional[str] = None, if_absent: bool = False) -> str:
         with self._lock:
             cur = self.items.get(key)

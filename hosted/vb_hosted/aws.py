@@ -124,6 +124,7 @@ class DynamoTable:
 
 
 
+MISSING = ("NoSuchKey", "404", "NotFound")
 MIN_BOTOCORE = (1, 36)   # PutObject IfMatch / IfNoneMatch (conditional writes)
 
 
@@ -138,14 +139,25 @@ class S3Objects:
         self.bucket = bucket
         self.s3 = boto3.client("s3", config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}))
 
+    # A missing key is a 404 only with s3:ListBucket on the bucket; without it S3 answers 403, which is
+    # raised like any other error (sst.config.ts grants ListBucket to both functions).
     def get(self, key: str) -> Optional[Blob]:
         try:
             r = self.s3.get_object(Bucket=self.bucket, Key=key)
         except ClientError as e:
-            if _code(e) in ("NoSuchKey", "404"):
+            if _code(e) in MISSING:
                 return None
             raise
         return Blob(r["Body"].read(), r["ETag"], r["LastModified"].timestamp())
+
+    def exists(self, key: str) -> bool:
+        try:
+            self.s3.head_object(Bucket=self.bucket, Key=key)
+        except ClientError as e:
+            if _code(e) in MISSING:
+                return False
+            raise
+        return True
 
     def put(self, key: str, data: bytes, content_type: str, if_match: Optional[str] = None, if_absent: bool = False) -> str:
         kw = {"Bucket": self.bucket, "Key": key, "Body": data, "ContentType": content_type, "CacheControl": "no-store"}

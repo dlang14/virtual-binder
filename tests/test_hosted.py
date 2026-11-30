@@ -360,6 +360,30 @@ class Api(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/picks")[1]["picks"], None)
         self.assertEqual(self.call("PUT", "/api/picks", {"picks": {"1": "a"}}, sub="sub-none", groups="[]")[0], 403)
 
+    def test_me_for_a_new_user_with_no_collection(self):
+        status, me = self.call("GET", "/api/me")
+        self.assertEqual((status, me["hasCollection"], me["build"]["state"]), (200, False, "idle"))
+
+    def test_me_still_answers_when_the_collection_lookup_fails(self):
+        def denied(key):   # what S3 says for a missing key when the role can't list the bucket
+            raise RuntimeError("AccessDenied: not authorized to perform s3:ListBucket")
+        self.objects.exists = denied
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            status, me = self.call("GET", "/api/me")
+        self.assertEqual(status, 200, me)
+        self.assertIsNone(me["hasCollection"])
+        self.assertEqual((me["groups"], me["limits"]["refresh"]["limit"]), (["USER"], 3))
+        self.assertIn("AccessDenied", err.getvalue())   # logged, not hidden
+
+    def test_a_new_user_can_add_a_card_to_an_empty_collection(self):
+        self.assertIsNone(self.objects.get(keys.collection("sub-user")))
+        status, out = self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "NM", "qty": 1})
+        self.assertEqual(status, 200, out)
+        rows = list(csv.DictReader(io.StringIO(self.objects.get(keys.collection("sub-user")).data.decode())))
+        self.assertEqual([(r["product-name"], r["quantity"]) for r in rows], [("Testmon #1", "1")])
+        self.assertEqual(self.inv.calls, [{"sub": "sub-user", "mode": "change"}])
+        self.assertTrue(self.call("GET", "/api/me")[1]["hasCollection"])
+
     def test_admin_routes_are_admin_only(self):
         for method, path in (("GET", "/api/admin/users"), ("POST", "/api/admin/users/sub-admin/disable")):
             status, out = self.call(method, path, {} if method == "POST" else None)
@@ -574,6 +598,42 @@ class Storage(unittest.TestCase):
     def test_settings_from_env(self):
         s = Settings.from_env({"USER_POOL_CLIENT_ID": "c", "REFRESH_DAILY_LIMIT": "5", "CHANGE_DAILY_LIMIT": ""})
         self.assertEqual((s.client_id, s.refresh_daily_limit, s.change_daily_limit), ("c", 5, 100))
+
+
+try:
+    import botocore.exceptions
+    from vb_hosted import aws
+except ImportError:   # boto3 isn't needed for anything else; `uv run` installs it (dev group)
+    aws = None
+
+
+@unittest.skipIf(aws is None, "boto3 not installed")
+class S3MissingKeys(unittest.TestCase):
+    def objects(self, error_code):
+        class Client:
+            def _fail(self, op):
+                raise botocore.exceptions.ClientError({"Error": {"Code": error_code, "Message": "x"}}, op)
+
+            def get_object(self, **kw):
+                self._fail("GetObject")
+
+            def head_object(self, **kw):
+                self._fail("HeadObject")
+        o = object.__new__(aws.S3Objects)
+        o.bucket, o.s3 = "bucket", Client()
+        return o
+
+    def test_a_missing_key_reads_as_nothing(self):
+        self.assertIsNone(self.objects("NoSuchKey").get("users/u/collection.csv"))
+        self.assertFalse(self.objects("404").exists("users/u/collection.csv"))
+        self.assertFalse(self.objects("NotFound").exists("users/u/collection.csv"))
+
+    def test_access_denied_is_not_mistaken_for_missing(self):
+        for code in ("AccessDenied", "403"):
+            with self.assertRaises(botocore.exceptions.ClientError):
+                self.objects(code).get("users/u/collection.csv")
+            with self.assertRaises(botocore.exceptions.ClientError):
+                self.objects(code).exists("users/u/collection.csv")
 
 
 if __name__ == "__main__":

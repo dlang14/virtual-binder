@@ -74,6 +74,10 @@ export default $config({
       CHANGE_DAILY_LIMIT: process.env.CHANGE_DAILY_LIMIT ?? "100",
       FULL_MAX_JUSTTCG_REQUESTS: process.env.FULL_MAX_JUSTTCG_REQUESTS ?? "30",
     };
+    // Without s3:ListBucket, S3 answers a read of a missing key (a new user's collection, the first
+    // shared cache) with 403 instead of 404. A prefix-conditioned grant doesn't help: GetObject
+    // requests carry no s3:prefix. Listing exposes key names only, in this app's own bucket.
+    const listBucket = { actions: ["s3:ListBucket"], resources: [bucketArn] };
     const tableAccess = {
       actions: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"],
       resources: [tableArn],
@@ -102,6 +106,7 @@ export default $config({
       },
       permissions: [
         tableAccess,
+        listBucket,
         {
           actions: ["s3:GetObject", "s3:PutObject"],
           resources: [$interpolate`${bucketArn}/users/*`, $interpolate`${bucketArn}/shared/*`],
@@ -111,20 +116,6 @@ export default $config({
           resources: [justtcgSecretArn, pkmnpricesSecretArn],
         },
       ],
-    });
-
-    // Listing is only needed to restore a user's history/; `permissions` can't carry an IAM condition.
-    new aws.iam.RolePolicy("BuilderListUsers", {
-      role: builder.nodes.role.name,
-      policy: aws.iam.getPolicyDocumentOutput({
-        statements: [
-          {
-            actions: ["s3:ListBucket"],
-            resources: [bucketArn],
-            conditions: [{ test: "StringLike", variable: "s3:prefix", values: ["users/*"] }],
-          },
-        ],
-      }).json,
     });
 
     const apiFn = new sst.aws.Function("ApiHandler", {
@@ -137,6 +128,7 @@ export default $config({
       environment: { ...shared, BUILDER_FUNCTION: builder.name },
       permissions: [
         tableAccess,
+        listBucket,
         {
           actions: ["s3:GetObject", "s3:PutObject"],
           resources: [
