@@ -22,7 +22,7 @@ The browser signs in straight against Cognito with username and password (`USER_
 - `USER`: 3 price refreshes a day (uploading a CSV counts as one) and 100 card adds, edits or removals a day. Counters reset at midnight UTC.
 - `ADMIN`: no limits.
 - Set different values with `REFRESH_DAILY_LIMIT`, `CHANGE_DAILY_LIMIT` and `FULL_MAX_JUSTTCG_REQUESTS` (JustTCG requests one refresh may spend, default 30) in the environment when you run `sst deploy`.
-- The builder runs at most 2 at once across all users, so everyone together stays inside the free price-API quotas.
+- Each user's builds run one at a time, and each build caps its own price-API requests. To also cap builds across all users, set `BUILDER_RESERVED_CONCURRENCY` (for example `2`) when you run `sst deploy`. It's off by default because a new AWS account's Lambda quota (10) leaves no room to reserve any; ask AWS for a higher quota first.
 - CSV uploads: up to 4 MB and 5,000 rows, with the same columns as the local app.
 
 ## One-time setup

@@ -69,15 +69,19 @@ export default $config({
     // The build scripts ride along next to the Python package (vb_hosted finds them).
     const scripts = [{ from: "scripts", to: "scripts" }];
 
-    // Turns one user's CSV into their binder-data.js. One run at a time per user (DynamoDB lock);
-    // reserved concurrency caps how hard everyone together can hit the shared price-API quotas.
+    // Turns one user's CSV into their binder-data.js. Builds are already one at a time per user
+    // (DynamoDB lock) and capped per run; BUILDER_RESERVED_CONCURRENCY optionally caps all users
+    // together. Unset by default: new accounts' 10-concurrency quota can't spare a reservation.
+    const reserved = Number(process.env.BUILDER_RESERVED_CONCURRENCY ?? "");
     const builder = new sst.aws.Function("Builder", {
       handler: "hosted/vb_hosted/builder.handler",
       runtime: "python3.12",
       architecture: "arm64",
       memory: "1024 MB",
       timeout: "15 minutes",
-      concurrency: { reserved: 2 },
+      ...(Number.isInteger(reserved) && reserved > 0
+        ? { concurrency: { reserved } }
+        : {}),
       copyFiles: scripts,
       environment: {
         ...shared,
@@ -111,7 +115,7 @@ export default $config({
       }).json,
     });
 
-    const apiFn = new sst.aws.Function("Api", {
+    const apiFn = new sst.aws.Function("ApiHandler", {
       handler: "hosted/vb_hosted/api.handler",
       runtime: "python3.12",
       architecture: "arm64",

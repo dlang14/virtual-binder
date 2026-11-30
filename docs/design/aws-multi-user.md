@@ -79,7 +79,7 @@ Collection edits use S3 conditional writes (`If-Match` / `If-None-Match`), so tw
 
 - A build is one run of `build.py` for one user. **Change** builds (after an add, edit or remove) price only new cards and spend at most 3 JustTCG and 3 PkmnPrices requests. **Full** builds (upload or refresh) spend at most 30 JustTCG requests (`FULL_MAX_JUSTTCG_REQUESTS`).
 - One build per user at a time (a DynamoDB lock with a queued follow-up; a full build queued behind a change wins). A build stuck for 20 minutes is restarted.
-- Builder reserved concurrency is 2, which caps how fast everyone together can spend the free JustTCG quota (100 requests a day).
+- The per-user lock and the per-build request caps above keep spending of the free JustTCG quota (100 requests a day) in check. An optional `BUILDER_RESERVED_CONCURRENCY` caps builds across all users; it's off by default because new accounts have a 10-concurrency Lambda quota and can't reserve any.
 
 ## 7. Limits and admin usage view
 
@@ -109,7 +109,7 @@ The domain stays registered at GoDaddy. OpenTofu creates the Route 53 hosted zon
 | API keys in SSM SecureString | Secrets Manager | per-secret access control and rotation; keys stay out of SSM listings |
 | TypeScript Lambdas porting the Python | Python 3.12 Lambdas reusing `scripts/` | one implementation for local and hosted, nothing to keep in sync |
 | Disconnect from PriceCharting; own collection model in DynamoDB | the user's PriceCharting CSV stays the collection, stored per user in S3; PriceCharting photos off | keeps every existing tab and parsing rule working unchanged |
-| Three tables, nightly refresh, shared price planner | one table; user-triggered refreshes with daily limits and a builder concurrency cap | simpler, and enough for invite-only use on the free tier |
+| Three tables, nightly refresh, shared price planner | one table; user-triggered refreshes with daily limits and per-build request caps | simpler, and enough for invite-only use on the free tier |
 | Picks and binders ported later | My Binders and Pokédex picks saved per user from the start | follow the user across devices |
 | Generic CSV import, needs-review queue, CSV/JSON export | not built | PriceCharting export only for now |
 
