@@ -12,6 +12,7 @@ import os
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 import urllib.parse
 from types import SimpleNamespace
@@ -351,6 +352,38 @@ class Api(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual([u["email"] for u in out["users"]], ["admin@example.test", "friend@example.test"])
         self.assertEqual(out["me"], "sub-admin")
+
+    def admin_usage(self):
+        status, out = self.call("GET", "/api/admin/users", sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual(status, 200, out)
+        return {u["sub"]: u["usage"] for u in out["users"]}, out
+
+    def test_admin_list_shows_a_new_users_usage_as_zero_of_the_limits(self):
+        usage, out = self.admin_usage()
+        self.assertEqual(usage["sub-user"], {"refresh": {"used": 0, "limit": 3, "remaining": 3},
+                                             "change": {"used": 0, "limit": 2, "remaining": 2}})
+        self.assertEqual(out["day"], time.strftime("%Y-%m-%d", time.gmtime(self.clock.t)))
+
+    def test_admin_list_counts_todays_refreshes_and_changes(self):
+        self.assertEqual(self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])})[0], 200)   # a refresh
+        self.finish_builds()
+        self.assertEqual(self.call("POST", "/api/refresh", {})[0], 200)
+        self.finish_builds()
+        self.assertEqual(self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "LP", "qty": 1})[0], 200)
+        usage, _ = self.admin_usage()
+        self.assertEqual(usage["sub-user"], {"refresh": {"used": 2, "limit": 3, "remaining": 1},
+                                             "change": {"used": 1, "limit": 2, "remaining": 1}})
+        self.clock.t += 86400   # a new UTC day
+        usage, _ = self.admin_usage()
+        self.assertEqual(usage["sub-user"]["refresh"], {"used": 0, "limit": 3, "remaining": 3})
+
+    def test_admin_list_shows_admins_as_unlimited_but_still_counts_them(self):
+        for _ in range(5):
+            self.assertEqual(self.call("POST", "/api/refresh", {}, sub="sub-admin", groups="[ADMIN]")[0], 200)
+            self.finish_builds("sub-admin")
+        usage, _ = self.admin_usage()
+        self.assertEqual(usage["sub-admin"]["refresh"], {"used": 5, "limit": None, "remaining": None})
+        self.assertEqual(usage["sub-admin"]["change"], {"used": 0, "limit": None, "remaining": None})
 
     def test_revoking_access_disables_signs_out_and_blocks_the_live_token(self):
         self.assertEqual(self.call("GET", "/api/me")[0], 200)

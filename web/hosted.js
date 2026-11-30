@@ -262,15 +262,25 @@
   }
 
   // ---- Admin tab (the API checks the ADMIN group again on every call) ----
+  function usageHtml(usage) {
+    if (!usage) return "";
+    return '<span class="vb-usage">' + [["refresh", "Refreshes"], ["change", "Card changes"]].map(function (k) {
+      var l = usage[k[0]]; if (!l) return "";
+      var full = l.limit != null && l.used >= l.limit;
+      return '<span class="vb-chip' + (full ? " full" : "") + '">' + k[1] + " <b>" +
+        (l.limit == null ? l.used + " · Unlimited" : l.used + " / " + l.limit) + "</b></span>";
+    }).join("") + "</span>";
+  }
   function admin() {
     var v = $("adminView");
     v.innerHTML = '<section class="vb-panel"><h2>Users</h2><p class="vb-sub">Revoking access turns the account off and signs it out everywhere. ' +
-      "Invite people with the AWS CLI (see docs/hosting.md).</p><div id=\"vbUsers\" class=\"vb-users\">Loading…</div></section>";
+      "Invite people with the AWS CLI (see docs/hosting.md). Usage is for today and resets at midnight UTC.</p><div id=\"vbUsers\" class=\"vb-users\">Loading…</div></section>";
     api("GET", "/api/admin/users").then(function (out) {
       $("vbUsers").innerHTML = out.users.length ? out.users.map(function (u) {
         var self = u.sub === out.me, status = u.status === "FORCE_CHANGE_PASSWORD" ? "invited, hasn't signed in" : u.status.toLowerCase().replace(/_/g, " ");
         return '<div class="vb-user' + (u.enabled ? "" : " off") + '"><div><b>' + esc(u.email || u.username) + "</b>" +
-          '<span class="vb-meta">' + esc((u.groups.join(", ") || "no group") + " · " + status + (u.enabled ? "" : " · access revoked")) + "</span></div>" +
+          '<span class="vb-meta">' + esc((u.groups.join(", ") || "no group") + " · " + status + (u.enabled ? "" : " · access revoked")) + "</span>" +
+          usageHtml(u.usage) + "</div>" +
           (self ? '<span class="vb-meta">you</span>' : '<button type="button" data-user="' + esc(u.username) + '" data-act="' + (u.enabled ? "disable" : "enable") + '"' +
             (u.enabled ? ' class="danger"' : "") + ">" + (u.enabled ? "Revoke access" : "Restore access") + "</button>") + "</div>";
       }).join("") : "No users yet.";

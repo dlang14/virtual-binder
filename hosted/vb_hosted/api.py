@@ -11,7 +11,7 @@
     PATCH  /api/collection/entries/<row key>  {"condition"?, "qty"?}
     DELETE /api/collection/entries/<row key>
     GET    /api/binders  /  PUT /api/binders {"store"}   My Binders, saved per user
-    GET    /api/admin/users                          ADMIN only
+    GET    /api/admin/users                          ADMIN only; each user's usage today vs. limits (UTC day)
     POST   /api/admin/users/<username>/disable|enable  ADMIN only
 
 API Gateway's JWT authorizer guards every route but /api/health; the handler still checks the token use, the client and
@@ -110,8 +110,7 @@ class App:
             return self.save_binders(p, req.json(BINDERS_LIMIT))
         if (m, path) == ("GET", "/api/admin/users"):
             auth.require_admin(p)
-            users = sorted(self.directory.list_users(), key=lambda u: (u.get("email") or u["username"]).lower())
-            return {"users": users, "me": p.sub}
+            return self.list_users(p)
         hit = ADMIN_USER.match(path)
         if hit and m == "POST":
             auth.require_admin(p)
@@ -190,6 +189,13 @@ class App:
             return {**result, "build": self.builds.request(p.sub, "change")}
 
     # ---- admin ----
+    def list_users(self, p: auth.Principal) -> dict:
+        users = sorted(self.directory.list_users(), key=lambda u: (u.get("email") or u["username"]).lower())
+        for u in users:   # today's counts vs. limits; ADMIN shows limit null (unlimited)
+            who = auth.Principal(u["sub"], u["username"], frozenset(u.get("groups") or ()))
+            u["usage"] = self._limits(who)
+        return {"users": users, "me": p.sub, "day": self.limits.day()}
+
     def set_access(self, p: auth.Principal, username: str, enabled: bool) -> dict:
         user = self.directory.get_user(username)
         if not user:
