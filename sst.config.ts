@@ -64,6 +64,7 @@ export default $config({
       ].map(param),
     );
     const region = aws.getRegionOutput().name;
+    const account = aws.getCallerIdentityOutput().accountId;
 
     const shared = {
       TABLE_NAME: tableName,
@@ -114,6 +115,14 @@ export default $config({
         {
           actions: ["secretsmanager:GetSecretValue"],
           resources: [justtcgSecretArn, pkmnpricesSecretArn],
+        },
+        // Self-invoke to continue an upload's image fill. Its own ARN would be a cycle with its role;
+        // SST names it <app>-<stage>-BuilderFunction-<random>.
+        {
+          actions: ["lambda:InvokeFunction"],
+          resources: [
+            $interpolate`arn:aws:lambda:${region}:${account}:function:${$app.name}-${$app.stage}-BuilderFunction-*`,
+          ],
         },
       ],
     });

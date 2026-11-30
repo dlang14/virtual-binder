@@ -108,6 +108,25 @@ class DynamoTable:
             except Conflict:
                 continue
 
+    def fill_start(self, sub: str, job: str, now: int) -> None:
+        self.t.put_item(Item={**self._key(sub, "FILL"), "job": job, "state": "running", "rounds": 1, "chunks": 0,
+                              "startedAt": now, "updatedAt": now})
+
+    def fill_get(self, sub: str) -> dict:
+        item = _plain(self._get(sub, "FILL"))
+        item.pop("PK", None)
+        item.pop("SK", None)
+        return item
+
+    def fill_update(self, sub: str, job: str, fields: dict) -> bool:
+        sets = ", ".join(f"#{k} = :v{i}" for i, k in enumerate(fields))
+        values = {f":v{i}": v for i, v in enumerate(fields.values())}
+        try:
+            self._update(sub, "FILL", "SET " + sets, {**values, ":job": job}, "#job = :job")
+            return True
+        except Conflict:
+            return False
+
     def get_binders(self, sub: str) -> Optional[str]:
         item = self._get(sub, "BINDERS")
         return str(item["data"]) if item else None

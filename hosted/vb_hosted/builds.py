@@ -1,7 +1,8 @@
 """One page build per user at a time; changes during a build fold into one more (like scripts/manage/rebuild.py).
 
 "change" builds price only never-priced cards (cheap, after an add / edit / remove); "full" re-prices the collection
-(after an upload or "Refresh prices"). A queued full build wins over a queued change build.
+(after an upload or "Refresh prices"). A queued full build wins over a queued change build. The builder also runs
+"images" builds for an upload's image fill (see builder.py); their progress is reported here.
 """
 from __future__ import annotations
 
@@ -34,6 +35,16 @@ class Builds:
 
     def status(self, sub: str) -> dict:
         s = self.table.build_status(sub)
-        return {"state": s.get("state", "idle"), "ok": s.get("ok"), "message": s.get("message", ""),
+        return {"state": s.get("state", "idle"), "mode": s.get("mode"), "queued": bool(s.get("again")), "ok": s.get("ok"), "message": s.get("message", ""),
                 "pending": int(s.get("pending", 0) or 0), "builds": int(s.get("builds", 0) or 0),
-                "finishedAt": s.get("finishedAt")}
+                "finishedAt": s.get("finishedAt"), "images": self.fill(sub)}
+
+    def fill(self, sub: str):
+        f = self.table.fill_get(sub)
+        if not f:
+            return None
+        state = f.get("state", "done")
+        if state == "running" and int(f.get("updatedAt", 0)) < self.clock() - STALE_AFTER:
+            state = "paused"   # the builder stopped without finishing; the next build carries on
+        return {"state": state, "need": f.get("need"), "checked": f.get("checked"), "found": f.get("found"),
+                "reason": f.get("reason", ""), "updatedAt": f.get("updatedAt")}

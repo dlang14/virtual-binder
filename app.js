@@ -459,10 +459,27 @@
     var b = ev.target.closest("button[data-tab]"); if (b) showTab(b.getAttribute("data-tab"), null, true);
   });
 
+  // Images found after the page loaded (the hosted site's image fill), by row key: fill in rows that had none
+  // (pockets share the row's images array) and redraw the open tab. Returns how many rows changed.
+  function addImages(found) {
+    var n = 0;
+    D.entries.forEach(function (e) {
+      var im = found[e.key];
+      if (!im || !im.length || (e.images && e.images.length)) return;
+      if (!e.images) e.images = [];
+      Array.prototype.push.apply(e.images, im); n++;
+    });
+    var on = document.querySelector(".tabs button.on"), tab = on ? on.getAttribute("data-tab") : "sets";
+    if (n && tab === "sets") render();
+    else if (n && tab === "dex") showRegion(curReg.key, false);
+    else if (n && EXT[tab] && tab !== "account" && tab !== "admin") EXT[tab].show();
+    return n;
+  }
+
   // Shared helpers for the feature scripts (binders.js, ...), which load after this file.
   window.VB = {
     capHTML: capHTML, chip: chip, gradeChip: gradeChip, priceChips: priceChips, priceDetail: priceDetail,
-    D: D, $: $, money: money, esc: esc, numKey: numKey, imgTag: imgTag, placeholder: placeholder, pcCls: pcCls, firstSrc: firstSrc, setZoomImg: setZoomImg,
+    D: D, $: $, money: money, esc: esc, numKey: numKey, imgTag: imgTag, placeholder: placeholder, addImages: addImages, pcCls: pcCls, firstSrc: firstSrc, setZoomImg: setZoomImg,
     DEX: DEX, byEntryKey: byEntryKey, byPcId: byPcId, setsByKey: setsByKey, showTab: showTab,
     registerTab: function (tab, viewId, show, hash) { VIEWS[tab] = [viewId]; EXT[tab] = { show: show, hash: hash || tab }; }
   };

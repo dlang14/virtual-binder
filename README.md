@@ -180,7 +180,7 @@ Some cards have no image in the card databases when they're matched: new promos 
 
 - Found images are saved in `data/cache/images.json` and reused; a card with an image is never looked up again.
 - A source that had nothing is asked again after 3 days. A request that failed is retried on the next build.
-- `--fill-images N` caps the card-database retries per build (default 40; `0` uses only images found earlier). `--max-pc-photos N` caps PriceCharting photo fetches (default: no limit). `--fill-seconds S` stops looking after S seconds (default: no limit). Whatever is left waits for the next build. `--no-pc-photos` never fetches PriceCharting photos.
+- `--fill-images N` caps the card-database retries per build (default 40; `0` uses only images found earlier). `--max-pc-photos N` caps PriceCharting photo fetches (default: no limit). `--fill-seconds S` stops looking after S seconds (default: no limit). Whatever is left waits for the next build. `--no-pc-photos` never fetches PriceCharting photos. `--skip-failed-for S` doesn't retry a lookup that failed less than S seconds ago (the hosted upload fill uses this).
 
 ## Value over time
 

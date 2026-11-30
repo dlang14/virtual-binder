@@ -58,6 +58,7 @@ class MemoryTable:
         self.builds: Dict[str, dict] = {}
         self.binders: Dict[str, str] = {}
         self.picks: Dict[str, str] = {}
+        self.fills: Dict[str, dict] = {}
         self._lock = threading.Lock()
 
     def profile_disabled(self, sub: str) -> bool:
@@ -105,6 +106,21 @@ class MemoryTable:
                 return None
             b.update(again=False, mode=b.pop("againMode", "change"), startedAt=now)
             return b["mode"]
+
+    def fill_start(self, sub: str, job: str, now: int) -> None:
+        self.fills[sub] = {"job": job, "state": "running", "rounds": 1, "chunks": 0, "startedAt": now, "updatedAt": now}
+
+    def fill_get(self, sub: str) -> dict:
+        return dict(self.fills.get(sub, {}))
+
+    def fill_update(self, sub: str, job: str, fields: dict) -> bool:
+        """Only while `job` is still the user's fill job (a newer upload replaces it)."""
+        with self._lock:
+            f = self.fills.get(sub)
+            if not f or f.get("job") != job:
+                return False
+            f.update(fields)
+            return True
 
     def get_binders(self, sub: str) -> Optional[str]:
         return self.binders.get(sub)

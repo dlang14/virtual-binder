@@ -604,6 +604,8 @@ def parse_args():
                     help="fetch at most N PriceCharting photos in one build (default: no limit)")
     ap.add_argument("--fill-seconds", type=int, default=0, metavar="S",
                     help="stop looking up images after S seconds; the rest wait for the next build (default: no limit)")
+    ap.add_argument("--skip-failed-for", type=int, default=0, metavar="S",
+                    help="don't retry an image lookup that failed less than S seconds ago (default 0: retry every build)")
     return ap.parse_args()
 
 def read_json_file(path, label):
@@ -832,7 +834,7 @@ def main():
     db_lookups, pc_lookup = image_lookups(pools)
     fill = ImageFill(os.path.join(CACHE, "images.json"), db_lookups, None if args.no_pc_photos else pc_lookup,
                      max_lookups=max(args.fill_images, 0), max_pc=None if args.max_pc_photos < 0 else args.max_pc_photos,
-                     seconds=max(args.fill_seconds, 0))
+                     seconds=max(args.fill_seconds, 0), skip_failed=max(args.skip_failed_for, 0))
     for e in entries:
         if e["match"] and e["match"].get("img"):
             e["images"] = [{"img": e["match"]["img"], "thumb": e["match"].get("thumb") or e["match"]["img"], "source": "db"}]

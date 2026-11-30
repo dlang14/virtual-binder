@@ -217,7 +217,41 @@
       if (h === "account" || (h === "admin" && me.isAdmin)) window.VB.showTab(h);
       var g = $("vbAuth"); if (g) g.remove();
       document.documentElement.classList.remove("vb-locked");
+      watchFill();
     });
+  }
+
+  // ---- image fill after an upload: progress pill, and new images dropped into the open page ----
+  var fillTimer = null, fillSeen = null;
+  function watchFill() {
+    if (fillTimer) return;
+    fillTimer = setTimeout(function () {
+      api("GET", "/api/build/status").then(function (s) {
+        fillTimer = null;
+        var f = s.images, pill = $("vbFill");
+        if (!pill) { document.body.insertAdjacentHTML("beforeend", '<div id="vbFill" class="vb-fill" role="status" hidden></div>'); pill = $("vbFill"); }
+        if (!f || (f.state !== "running" && fillSeen === null)) { pill.hidden = true; return; }   // nothing new this visit
+        var stamp = s.finishedAt + ":" + f.checked;
+        if (fillSeen !== null && stamp !== fillSeen) newImages();
+        fillSeen = stamp;
+        var of = f.need != null ? " " + f.checked + " of " + f.need + " checked · " + f.found + " found" : "";
+        pill.hidden = false;
+        if (f.state === "running") { pill.textContent = "Finding card images…" + of; watchFill(); return; }
+        pill.textContent = f.state === "done" ? "Image search done:" + of
+          : "Image search paused:" + of + ". Refresh prices looks for the rest.";
+        setTimeout(function () { pill.hidden = true; }, 8000);
+      }).catch(function () { fillTimer = null; setTimeout(watchFill, 30000); });
+    }, fillSeen === null ? 0 : 10000);
+  }
+  function newImages() {   // load the rebuilt page data without replacing the running app's copy
+    var keep = window.BINDER_DATA;
+    api("GET", "/api/collection/view").then(function (v) { return v.url && script(v.url); }).then(function () {
+      var fresh = window.BINDER_DATA, found = {};
+      window.BINDER_DATA = keep;
+      if (!fresh || fresh === keep) return;
+      fresh.entries.forEach(function (e) { if (e.images && e.images.length) found[e.key] = e.images; });
+      window.VB.addImages(found);
+    }).catch(function (e) { window.BINDER_DATA = keep; console.warn("new images not loaded:", e.message); });
   }
 
   // ---- My Binders and Pokédex picks: the server copy wins at sign-in; every local save is sent back (debounced) ----
@@ -291,7 +325,8 @@
     var el = $(id); if (!el) return;
     el.textContent = text + "…";
     api("GET", "/api/build/status").then(function (s) {
-      if (s.state === "running" && n < 450) return setTimeout(function () { follow(id, text, n + 1); }, 2000);
+      if (s.state === "running" && (s.mode !== "images" || s.queued) && n < 450) return setTimeout(function () { follow(id, text, n + 1); }, 2000);
+      if (s.images && s.images.state === "running") { fillSeen = null; watchFill(); }
       el.innerHTML = s.ok ? "Done. " + (s.pending ? esc(s.pending) + " card(s) wait on a price (the price service's daily limit); the next refresh retries them. " : "") +
         '<button type="button" class="link" data-reload>Reload to see it</button>' : "That didn't work: " + esc(s.message || "the build failed");
       var b = el.querySelector("[data-reload]"); if (b) b.addEventListener("click", function () { location.reload(); });

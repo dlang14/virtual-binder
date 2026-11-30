@@ -159,6 +159,7 @@ class App:
         except Conflict:
             raise HttpError(409, "an upload is already in progress; try again in a moment") from None
         self.objects.put(keys.collection(p.sub), data, "text/csv; charset=utf-8")
+        self.table.fill_start(p.sub, stamp, int(self.clock()))   # look for every missing image after the build
         return {"rows": up.rows, "cards": up.cards, "sets": up.sets, "build": self.builds.request(p.sub, "full"),
                 "limits": self._limits(p)}
 

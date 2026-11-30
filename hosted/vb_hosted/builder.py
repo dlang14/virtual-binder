@@ -1,6 +1,9 @@
 """The page-build Lambda: runs scripts/build.py for one user, exactly as the local app does, and stores the result.
 
-Event: {"sub": "<cognito sub>", "mode": "full" | "change"}. The build runs in a scratch copy of the repo layout under
+Event: {"sub": "<cognito sub>", "mode": "full" | "change" | ""}. After the queued builds, an upload's image fill (the
+FILL item in the table) runs in "images" builds of IMAGE_CHUNK seconds each, under the same per-user build lock, until
+every image-less card has been checked. Near the Lambda timeout the builder invokes itself (mode "") to carry on, at
+most FILL_ROUNDS invocations per upload. The build runs in a scratch copy of the repo layout under
 /tmp. Before every build the user's files there are wiped (a warm container may have built someone else's page), then
 the user's collection, value history and found images are fetched from S3, plus the shared card / price cache and TCGplayer id
 registry, which hold no user data. API keys come from Secrets Manager and only ever go into the build's environment.
@@ -19,6 +22,7 @@ import traceback
 from typing import Callable, Dict, List, Optional
 
 from . import SCRIPTS, keys
+from .builds import STALE_AFTER
 from .settings import Settings
 
 PENDING = re.compile(r"(\d+) row\(s\) wait on a price")
@@ -30,28 +34,80 @@ IMAGE_SUMMARY = re.compile(r"^image fill: .*$", re.M)
 CHANGE_FLAGS = ["--price-new-only", "--max-justtcg-requests", "3", "--max-pkmnprices-requests", "3",
                 "--no-pc-photos", "--fill-images", "0"]
 FULL_IMAGE_FLAGS = ["--fill-images", "60", "--max-pc-photos", "40", "--fill-seconds", "150"]
+# Image-fill builds: no price requests (cards keep the prices they had), no lookup caps, failures skipped for the job.
+IMAGE_CHUNK = 120          # seconds of lookups per build, so tiles update every few minutes
+IMAGE_MARGIN = 300         # Lambda seconds a build needs beyond its lookups (matching, pricing from cache, uploads)
+FILL_ROUNDS = 4            # invocations per upload: at most ~1 hour of builder time
+IMAGE_FLAGS = ["--price-new-only", "--max-justtcg-requests", "0", "--max-pkmnprices-requests", "0",
+               "--fill-images", "100000", "--skip-failed-for", "86400"]
+COUNTS = re.compile(r"image fill: (?P<found>\d+) found, (?P<cached>\d+) from cache, (?P<missing>\d+) not in any source, "
+                    r"(?P<known>\d+) skipped \(checked recently\), (?P<failed>\d+) failed, (?P<left>\d+) left")
+MIN_PROGRESS = 5          # an image build that checks fewer new cards than this ends the fill (sources keep failing)
 HEADER = ("id,product-name,console-name,price-in-pennies,include-string,condition-string,condition-id,sku,notes,"
           "cost-basis-in-pennies,quantity,date-entered,date-purchased,grading-company,grading-cert-id,folder\n")
 
 
 class Builder:
     def __init__(self, settings: Settings, table, objects, secrets, root: str = "/tmp/vb",
-                 run: Callable = subprocess.run, clock: Callable[[], float] = time.time):
+                 run: Callable = subprocess.run, clock: Callable[[], float] = time.time,
+                 invoke_self: Optional[Callable[[dict], None]] = None):
         self.s, self.table, self.objects, self.secrets = settings, table, objects, secrets
-        self.root, self.run, self.clock = root, run, clock
+        self.root, self.run, self.clock, self.invoke_self = root, run, clock, invoke_self
         self.data, self.cache = os.path.join(root, "data"), os.path.join(root, "data", "cache")
         self._cache_etag: Optional[str] = None
         self._keys: Optional[Dict[str, str]] = None
 
-    def handle(self, sub: str, mode: str) -> List[dict]:
-        """Build until no change is queued for this user; returns each build's result."""
+    def handle(self, sub: str, mode: str, seconds_left: Callable[[], float] = lambda: 1e9) -> List[dict]:
+        """Build until no change is queued for this user, then continue an upload's image fill; returns each build's result.
+        An empty mode means "no build was requested": only the image fill, if there is one and the lock is free."""
         keys.collection(sub)   # validates the id
         results = []
-        while mode:
-            r = self.build_once(sub, mode)
-            results.append(r)
-            mode = self.table.build_finish(sub, r, int(self.clock()))
-        return results
+        while True:
+            while mode:
+                r = self.build_once(sub, mode)
+                results.append(r)
+                self._fill_progress(sub, r)
+                mode = self.table.build_finish(sub, r, int(self.clock()))
+            fill = self.table.fill_get(sub)
+            if fill.get("state") != "running":
+                return results
+            if seconds_left() < IMAGE_CHUNK + IMAGE_MARGIN:
+                self._fill_continue(sub, fill)
+                return results
+            if not self.table.build_try_start(sub, "images", int(self.clock()), STALE_AFTER):
+                return results   # another invocation holds the lock; it continues the fill when it's done
+            mode = "images"
+
+    def _fill_progress(self, sub: str, r: dict) -> None:
+        fill = self.table.fill_get(sub)
+        if fill.get("state") != "running" or r["mode"] == "change":
+            return
+        now = int(self.clock())
+        c = r.get("images")
+        if not r["ok"] or not c:
+            self.table.fill_update(sub, fill["job"], {"state": "stopped", "reason": "build failed", "updatedAt": now})
+            return
+        need = sum(c.values())
+        fields = {"need": need, "checked": need - c["left"], "found": c["found"] + c["cached"], "updatedAt": now}
+        if r["mode"] == "images":
+            fields["chunks"] = int(fill.get("chunks", 0)) + 1
+            if c["left"] and need - c["left"] - int(fill.get("checked") or 0) < MIN_PROGRESS:
+                fields.update(state="stopped", reason="no progress")
+        if not c["left"]:
+            fields["state"] = "done"
+        self.table.fill_update(sub, fill["job"], fields)
+
+    def _fill_continue(self, sub: str, fill: dict) -> None:
+        now = int(self.clock())
+        rounds = int(fill.get("rounds", 1))
+        if rounds >= FILL_ROUNDS:
+            self.table.fill_update(sub, fill["job"], {"state": "stopped", "reason": "limit", "updatedAt": now})
+            return
+        if self.invoke_self and self.table.fill_update(sub, fill["job"], {"rounds": rounds + 1, "updatedAt": now}):
+            try:
+                self.invoke_self({"sub": sub, "mode": ""})
+            except Exception:
+                traceback.print_exc()   # the fill stays "running"; the user's next build picks it up
 
     def build_once(self, sub: str, mode: str) -> dict:
         try:
@@ -66,7 +122,10 @@ class Builder:
         started = time.time()
         csv_path = os.path.join(self.data, "collection.csv")
         flags = ["--sets", "none"]
-        flags += CHANGE_FLAGS if mode == "change" else ["--max-justtcg-requests", str(self.s.full_max_justtcg), *FULL_IMAGE_FLAGS]
+        if mode == "images":
+            flags += [*IMAGE_FLAGS, "--fill-seconds", str(IMAGE_CHUNK)]
+        else:
+            flags += CHANGE_FLAGS if mode == "change" else ["--max-justtcg-requests", str(self.s.full_max_justtcg), *FULL_IMAGE_FLAGS]
         blob = self.objects.get(keys.collection(sub))
         with open(csv_path, "wb") as f:
             f.write(blob.data if blob else HEADER.encode())
@@ -86,7 +145,7 @@ class Builder:
             with open(images, "wb") as f:
                 f.write(found_before.data)
         p = self.run([sys.executable, os.path.join(self.root, "scripts", "build.py"), csv_path, *flags], cwd=self.root,
-                     env=self._env(), capture_output=True, text=True, timeout=840)
+                     env=self._env(), capture_output=True, text=True, timeout=840 if mode != "images" else IMAGE_CHUNK + IMAGE_MARGIN - 30)
         out = (p.stdout or "") + (p.stderr or "")
         summary = IMAGE_SUMMARY.search(out)
         if summary:
@@ -105,8 +164,9 @@ class Builder:
             with open(images, "rb") as f:
                 self.objects.put(keys.images(sub), f.read(), "application/json")
         self._push_shared(started)
-        found = PENDING.search(out)
-        return {"ok": True, "message": "", "pending": int(found.group(1)) if found else 0, "mode": mode}
+        found, counts = PENDING.search(out), COUNTS.search(out)
+        return {"ok": True, "message": "", "pending": int(found.group(1)) if found else 0, "mode": mode,
+                "images": {k: int(v) for k, v in counts.groupdict().items()} if counts else None}
 
     def _prepare(self) -> None:
         """The repo layout build.py expects, with no user's files left from an earlier build in this container."""
@@ -170,7 +230,10 @@ def handler(event, context):
     if _builder is None:
         from .aws import DynamoTable, S3Objects, SecretsManager
         s = Settings.from_env()
-        _builder = Builder(s, DynamoTable(s.table_name), S3Objects(s.bucket_name), SecretsManager())
-    results = _builder.handle(str(event.get("sub", "")), str(event.get("mode", "change")))
+        from .aws import LambdaInvoker
+        _builder = Builder(s, DynamoTable(s.table_name), S3Objects(s.bucket_name), SecretsManager(),
+                           invoke_self=LambdaInvoker(os.environ["AWS_LAMBDA_FUNCTION_NAME"]).invoke)
+    results = _builder.handle(str(event.get("sub", "")), str(event.get("mode", "change")),
+                              lambda: context.get_remaining_time_in_millis() / 1000)
     print({"builds": len(results), "ok": [r["ok"] for r in results]})
     return {"builds": len(results)}

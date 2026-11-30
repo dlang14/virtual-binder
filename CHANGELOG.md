@@ -12,3 +12,4 @@
 - `build.py --no-pc-photos` skips PriceCharting photo fetches.
 - Builds look up images again for cards matched without one and remember what they find (`data/cache/images.json`); `--fill-images`, `--max-pc-photos` and `--fill-seconds` bound the work. On the hosted site, Refresh prices does this within the same refresh.
 - Cards with no image show a placeholder with their name, set and number.
+- Hosted: after a CSV upload, the builder keeps looking until every image-less card is checked (up to 4 builder runs), shows progress, and adds images to the open page as they arrive.

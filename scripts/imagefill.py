@@ -1,8 +1,9 @@
 """Images for rows that had none after matching: a retry of the card databases, then PriceCharting's photo.
 
 Results live in data/cache/images.json, keyed by PriceCharting id + matched card, so a row that has an image is never
-looked up again. A source that answered "none" for a row is asked again after RETRY_MISS; a failed request records
-nothing, so the next build retries it. Lookups per build are capped by count and by time.
+looked up again. A source that answered "none" for a row is asked again after RETRY_MISS; a failed request is retried by the next build
+(or, with skip_failed, after that many seconds). Lookups per build are capped by count and by time, and a source that
+fails MAX_FAILS times is left alone for the rest of the build.
 """
 import json
 import os
@@ -10,6 +11,7 @@ import time
 
 FOUND, MISS, FAILED = "found", "miss", "failed"
 RETRY_MISS = 3 * 86400
+MAX_FAILS = 3
 
 
 def row_key(e):
@@ -20,8 +22,10 @@ class ImageFill:
     """db: lookups tried in order, each fn(e) -> (FOUND, {"img", "thumb", ...}) | (MISS, None) | (FAILED, None) | None
     (not applicable). pc: the PriceCharting photo lookup, or None to never use it. max_pc None means no cap."""
 
-    def __init__(self, path, db, pc=None, max_lookups=40, max_pc=None, seconds=0, clock=time.time, retry_miss=RETRY_MISS):
+    def __init__(self, path, db, pc=None, max_lookups=40, max_pc=None, seconds=0, clock=time.time, retry_miss=RETRY_MISS,
+                 skip_failed=0):
         self.path, self.db, self.pc, self.clock, self.retry_miss = path, list(db), pc, clock, retry_miss
+        self.skip_failed, self.fails = skip_failed, {"db": 0, "pc": 0}
         self.max_lookups, self.max_pc = max_lookups, max_pc
         self.deadline = clock() + seconds if seconds else None
         self.rows = {}
@@ -44,17 +48,20 @@ class ImageFill:
         now = self.clock()
         kinds = [k for k, on in (("db", self.db), ("pc", self.pc)) if on]
         tried = {k: t for k, t in ((rec or {}).get("tried") or {}).items() if now - t < self.retry_miss}   # kind -> when it said "none"
+        failed = {k: t for k, t in ((rec or {}).get("failed") or {}).items() if now - t < self.skip_failed}
         if kinds and all(k in tried for k in kinds):
             self.stats["known_missing"] += 1
             return None
-        open_kinds = [k for k in kinds if k not in tried and
+        if kinds and all(k in tried or k in failed for k in kinds):
+            self.stats["failed"] += 1
+            return None
+        open_kinds = [k for k in kinds if k not in tried and k not in failed and self.fails[k] < MAX_FAILS and
                       (self.used < self.max_lookups if k == "db" else self.max_pc is None or self.pc_used < self.max_pc)]
         if not open_kinds or (self.deadline and self.clock() >= self.deadline):
             self.stats["deferred"] += 1
             return None
-        failed = False
         for kind in open_kinds:
-            asked = False
+            asked = kind_failed = False
             for fn in (self.db if kind == "db" else [self.pc]):
                 res = fn(e)
                 if res is None:
@@ -71,13 +78,22 @@ class ImageFill:
                     self._store(key, rec)
                     self.stats["found"] += 1
                     return self._image(rec)
-                failed = failed or state == FAILED
-        if failed:   # nothing remembered, so the next build retries
+                kind_failed = kind_failed or state == FAILED
+            if kind_failed:
+                self.fails[kind] += 1
+                failed[kind] = int(now)
+            else:
+                tried[kind] = int(now)
+                failed.pop(kind, None)
+        if any(k in failed for k in open_kinds):
             self.stats["failed"] += 1
         else:
-            tried.update({k: int(now) for k in open_kinds})
-            self._store(key, {"img": None, "tried": tried})
             self.stats["missing" if all(k in tried for k in kinds) else "deferred"] += 1
+        new = {"img": None, "tried": tried}
+        if self.skip_failed and failed:
+            new["failed"] = failed
+        if tried or new.get("failed"):   # a plain failure leaves nothing behind, so the next build retries it
+            self._store(key, new)
         return None
 
     @staticmethod

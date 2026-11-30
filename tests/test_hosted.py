@@ -256,6 +256,17 @@ class Api(unittest.TestCase):
         self.assertEqual(self.inv.calls, [{"sub": "sub-user", "mode": "full"}])
         self.assertEqual(out["limits"]["refresh"]["used"], 1)
 
+    def test_an_upload_starts_an_image_fill_that_costs_no_extra_refresh(self):
+        self.call("POST", "/api/collection/upload", {"filename": "export.csv", "csv": export_csv([ROW])})
+        status, out = self.call("GET", "/api/build/status")
+        self.assertEqual((status, out["images"]["state"]), (200, "running"))
+        self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["refresh"]["used"], 1)
+        self.finish_builds()
+        job = self.table.fill_get("sub-user")["job"]
+        self.call("POST", "/api/refresh", {})
+        self.assertEqual(self.table.fill_get("sub-user")["job"], job)   # a refresh starts no new fill
+        self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["refresh"]["used"], 2)
+
     def test_a_bad_upload_costs_nothing(self):
         status, out = self.call("POST", "/api/collection/upload", {"csv": "a,b\n1,2\n"})
         self.assertEqual(status, 400)
@@ -454,15 +465,19 @@ class Api(unittest.TestCase):
 class FakeBuild:
     """Stands in for `python3 scripts/build.py`: writes what the real build writes, records how it was called."""
 
-    def __init__(self, root, code=0, out="12 rows in collection.csv\n"):
+    def __init__(self, root, code=0, out="12 rows in collection.csv\n", lefts=None, need=10):
         self.root, self.code, self.out, self.calls = root, code, out, []
+        self.lefts, self.need = list(lefts or []), need   # image-less cards still unchecked after each build
 
     def __call__(self, args, cwd, env, capture_output, text, timeout):
         csv_path = args[2]
         with open(csv_path, encoding="utf-8") as f:
             rows = f.read()
         images = os.path.join(self.root, "data", "cache", "images.json")
-        before = open(images, encoding="utf-8").read() if os.path.exists(images) else None
+        before = None
+        if os.path.exists(images):
+            with open(images, encoding="utf-8") as f:
+                before = f.read()
         self.calls.append(SimpleNamespace(args=args, env=env, csv=rows, images=before,
                                           history=sorted(os.listdir(os.path.join(self.root, "data", "history", "collection")))))
         if self.code == 0:
@@ -478,7 +493,12 @@ class FakeBuild:
             if "0" != args[args.index("--fill-images") + 1]:
                 with open(images, "w") as f:
                     f.write(json.dumps({"rows": {"found": rows.count("\n")}}))
-        return SimpleNamespace(returncode=self.code, stdout=self.out, stderr="")
+        out = self.out
+        if self.lefts and "--fill-images" in args and args[args.index("--fill-images") + 1] != "0":
+            left = self.lefts.pop(0)
+            out += (f"image fill: {self.need - left} found, 0 from cache, 0 not in any source, 0 skipped (checked recently), "
+                    f"0 failed, {left} left for next time (1 card-database and 1 PriceCharting lookups)\n")
+        return SimpleNamespace(returncode=self.code, stdout=out, stderr="")
 
 
 class PageBuilder(unittest.TestCase):
@@ -606,6 +626,130 @@ class PageBuilder(unittest.TestCase):
             self.builder.handle("../u1", "full")
 
 
+class ImageFillJob(unittest.TestCase):
+    """An upload's image fill: "images" builds under the build lock until every image-less card is checked."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "vb")
+        self.clock, self.table, self.objects = Clock(), MemoryTable(), MemoryObjects()
+        self.invoked, self.left = [], 1e9
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+
+    def builder(self, lefts, need=20):
+        self.run = FakeBuild(self.root, lefts=lefts, need=need)
+        return Builder(Settings(), self.table, self.objects, MemorySecrets({}), root=self.root, run=self.run, clock=self.clock,
+                       invoke_self=self.invoked.append)
+
+    def upload(self, b, job="job-1"):
+        self.table.fill_start("u1", job, int(self.clock()))
+        self.table.build_try_start("u1", "full", int(self.clock()), 1200)
+        return b.handle("u1", "full", lambda: self.left)
+
+    def modes(self):
+        return ["images" if "--skip-failed-for" in c.args else "change" if "--price-new-only" in c.args else "full" for c in self.run.calls]
+
+    def test_an_upload_keeps_looking_until_every_card_is_checked(self):
+        b = self.builder([16, 8, 0])
+        self.upload(b)
+        self.assertEqual(self.modes(), ["full", "images", "images"])
+        args = self.run.calls[1].args
+        self.assertEqual(args[args.index("--max-justtcg-requests") + 1], "0")   # no price requests
+        self.assertNotIn("--max-pc-photos", args)
+        f = self.table.fill_get("u1")
+        self.assertEqual((f["state"], f["need"], f["checked"], f["found"], f["chunks"]), ("done", 20, 20, 20, 2))
+        self.assertEqual(self.table.build_status("u1")["state"], "idle")
+        self.assertEqual(self.invoked, [])
+
+    def test_near_the_timeout_it_hands_over_to_a_new_invocation(self):
+        b = self.builder([16, 8, 0])
+        self.left = 100
+        self.upload(b)
+        self.assertEqual(self.modes(), ["full"])
+        self.assertEqual(self.invoked, [{"sub": "u1", "mode": ""}])
+        self.assertEqual(self.table.fill_get("u1")["rounds"], 2)
+        self.left = 1e9
+        b.handle("u1", "", lambda: self.left)    # the continuation
+        self.assertEqual(self.modes(), ["full", "images", "images"])
+        self.assertEqual(self.table.fill_get("u1")["state"], "done")
+
+    def test_stops_after_the_round_limit(self):
+        b = self.builder([8, 7, 6])
+        self.left = 100
+        self.upload(b)
+        for _ in range(5):
+            b.handle("u1", "", lambda: self.left)
+        f = self.table.fill_get("u1")
+        self.assertEqual((f["state"], f["reason"], f["rounds"]), ("stopped", "limit", 4))
+        self.assertEqual(len(self.invoked), 3)
+
+    def test_stops_when_a_build_makes_no_progress(self):
+        b = self.builder([8, 6, 6], need=10)
+        self.upload(b)
+        f = self.table.fill_get("u1")
+        self.assertEqual((f["state"], f["reason"], f["checked"]), ("stopped", "no progress", 4))
+        self.assertEqual(self.modes(), ["full", "images"])
+
+    def test_waits_while_another_invocation_holds_the_build_lock(self):
+        b = self.builder([8, 0])
+        self.table.fill_start("u1", "job-1", int(self.clock()))
+        self.table.build_try_start("u1", "change", int(self.clock()), 1200)   # someone else is building
+        self.assertEqual(b.handle("u1", "", lambda: self.left), [])
+        self.assertEqual(self.table.fill_get("u1")["state"], "running")
+
+    def test_a_card_change_during_the_fill_runs_first(self):
+        b = self.builder([16, 8, 0])
+        real = b.build_once
+
+        def once(sub, mode):
+            r = real(sub, mode)
+            if mode == "images" and "change" not in self.modes():
+                self.table.build_queue_again(sub, "change")
+            return r
+        b.build_once = once
+        self.upload(b)
+        self.assertEqual(self.modes(), ["full", "images", "change", "images"])
+        self.assertEqual(self.table.fill_get("u1")["state"], "done")
+
+    def test_refresh_without_an_upload_starts_no_fill(self):
+        b = self.builder([5])
+        self.table.build_try_start("u1", "full", int(self.clock()), 1200)
+        b.handle("u1", "full", lambda: self.left)
+        self.assertEqual(self.modes(), ["full"])
+        self.assertEqual(self.table.fill_get("u1"), {})
+
+    def test_a_failed_build_ends_the_fill(self):
+        self.run = FakeBuild(self.root, code=1, out="Traceback\n")
+        b = Builder(Settings(), self.table, self.objects, MemorySecrets({}), root=self.root, run=self.run, clock=self.clock)
+        self.upload(b)
+        self.assertEqual((self.table.fill_get("u1")["state"], len(self.run.calls)), ("stopped", 1))
+
+    def test_a_newer_upload_replaces_the_job(self):
+        self.table.fill_start("u1", "old", 0)
+        self.table.fill_start("u1", "new", 1)
+        self.assertFalse(self.table.fill_update("u1", "old", {"state": "done"}))
+        self.assertEqual(self.table.fill_get("u1")["state"], "running")
+
+    def test_status_shows_progress_and_a_stalled_fill(self):
+        builds = Builds(self.table, RecordingInvoker(), self.clock)
+        self.assertIsNone(builds.status("u1")["images"])
+        self.table.fill_start("u1", "job-1", int(self.clock()))
+        self.table.fill_update("u1", "job-1", {"need": 52, "checked": 30, "found": 21})
+        img = builds.status("u1")["images"]
+        self.assertEqual((img["state"], img["need"], img["checked"], img["found"]), ("running", 52, 30, 21))
+        self.clock.t += 21 * 60
+        self.assertEqual(builds.status("u1")["images"]["state"], "paused")
+
+    def test_a_refresh_waiting_behind_an_image_build_shows_as_queued(self):
+        builds = Builds(self.table, RecordingInvoker(), self.clock)
+        self.table.build_try_start("u1", "images", int(self.clock()), 1200)
+        self.assertEqual(builds.status("u1")["queued"], False)
+        builds.request("u1", "full")
+        s = builds.status("u1")
+        self.assertEqual((s["state"], s["mode"], s["queued"]), ("running", "images", True))
+
+
 class Storage(unittest.TestCase):
     def test_conditional_puts(self):
         o = MemoryObjects()
@@ -660,3 +804,25 @@ class S3MissingKeys(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(aws is None, "boto3 not installed")
+class DynamoFill(unittest.TestCase):
+    def test_fill_update_only_touches_the_current_job(self):
+        calls = []
+
+        class Table:
+            def update_item(self, **kw):
+                calls.append(kw)
+                if kw["ExpressionAttributeValues"][":job"] != "job-1":
+                    raise botocore.exceptions.ClientError({"Error": {"Code": "ConditionalCheckFailedException", "Message": "x"}}, "UpdateItem")
+                return {}
+        t = object.__new__(aws.DynamoTable)
+        t.t = Table()
+        self.assertTrue(t.fill_update("u1", "job-1", {"state": "done", "checked": 52}))
+        self.assertFalse(t.fill_update("u1", "job-0", {"state": "done"}))
+        kw = calls[0]
+        self.assertEqual(kw["Key"], {"PK": "USER#u1", "SK": "FILL"})
+        self.assertEqual(kw["UpdateExpression"], "SET #state = :v0, #checked = :v1")
+        self.assertEqual(kw["ConditionExpression"], "#job = :job")
+        self.assertEqual(set(kw["ExpressionAttributeNames"]), {"#state", "#checked", "#job"})

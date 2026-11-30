@@ -29,6 +29,14 @@ The browser signs in straight against Cognito with username and password (`USER_
 
 **Refresh prices** (and an upload) also looks for images of cards that have none, as part of the same refresh; it doesn't use up another refresh. Each refresh asks the card databases again for up to 60 cards and fetches up to 40 PriceCharting photos, and stops looking after 150 seconds. Found images are saved per user in `users/<sub>/images.json` and reused by every later build, so a card with an image is never looked up again. A source that had nothing is asked again after 3 days; a failed request is retried on the next refresh. Adding, editing or removing a card only reuses images found earlier. Cards still without an image show a placeholder with their name, set and number. Details: [README, Missing images](../README.md#missing-images).
 
+After a **CSV upload** the builder keeps going past those caps until every image-less card has been checked:
+
+- It runs image-only builds of about 2 minutes of lookups each, with no price requests (cards keep their prices) and no lookup caps. PriceCharting is still asked at most once every 1.5 seconds. Each build saves the page, so new images appear as they're found.
+- The page shows "Finding card images… 30 of 52 checked · 21 found" at the bottom and drops new images into the open tab without a reload.
+- A card change or **Refresh prices** made meanwhile waits for the current image build (usually a few minutes, at most about 6), then runs before the fill continues.
+- Near the 15-minute Lambda timeout the builder starts a new run of itself. One upload gets at most 4 runs (about an hour of builder time, enough for several hundred cards); after that, or if a whole image build finds almost nothing new (a source keeps failing), the fill stops and **Refresh prices** looks for the rest. Failed lookups aren't retried within the same fill.
+- The image fill doesn't count against the daily refresh limit; the upload itself counts as one refresh, as before. Progress is kept in the `FILL` item in the table.
+
 ## One-time setup
 
 You need the AWS CLI, [OpenTofu](https://opentofu.org/) 1.8 or later, Node.js 20 or later, [uv](https://docs.astral.sh/uv/), and the `dlang-sandbox` AWS profile signed in. Everything below uses `us-east-1`.
@@ -141,6 +149,8 @@ The **Admin** tab lists everyone with today's price refreshes and card changes a
 VB_USER_POOL_CLIENT_ID=dev VB_COGNITO_ENDPOINT=http://127.0.0.1:8140/cognito/ node web/build.mjs
 python3 hosted/devstack.py --port 8140
 ```
+
+Add `--small-fill` to shrink the image steps (3 PriceCharting photos per refresh, 20-second image builds), so an upload's image fill is easy to watch.
 
 Then open `http://127.0.0.1:8140` and sign in as `admin@example.test` with `Admin-pass-123`, or as `friend@example.test` with the temporary password `Temp-pass-123`. It's for testing only: tokens aren't signed, and everything is forgotten when it stops.
 

@@ -85,6 +85,23 @@ class ImageFillTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.path))   # nothing worth remembering
         self.assertEqual(self.fill([db]).find(row())["img"], "late.png")
 
+    def test_with_skip_failed_a_failure_is_not_retried_for_a_while(self):
+        db = Lookup((FAILED, None), (FOUND, {"img": "late.png"}))
+        f = self.fill([db], skip_failed=3600)
+        f.find(row())
+        f.save()
+        self.assertIsNone(self.fill([db], skip_failed=3600).find(row()))
+        self.assertEqual(len(db.calls), 1)
+        self.clock.now += 3601
+        self.assertEqual(self.fill([db], skip_failed=3600).find(row())["img"], "late.png")
+
+    def test_a_source_that_keeps_failing_is_left_alone_for_the_rest_of_the_build(self):
+        pc = Lookup((FAILED, None))
+        f = self.fill([], pc)
+        for n in "12345":
+            f.find(row(n))
+        self.assertEqual((pc.calls, f.stats["deferred"]), (["1", "2", "3"], 2))
+
     def test_a_source_left_out_this_build_is_still_asked_later(self):
         db, pc = Lookup((MISS, None)), Lookup((FOUND, {"img": "pc.jpg"}))
         f = self.fill([db], None)          # e.g. a build run with --no-pc-photos

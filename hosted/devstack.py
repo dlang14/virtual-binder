@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from vb_hosted.api import App  # noqa: E402
+from vb_hosted import builder as builder_module  # noqa: E402
 from vb_hosted.builder import Builder  # noqa: E402
 from vb_hosted.settings import Settings  # noqa: E402
 from vb_hosted.storage import MemoryDirectory, MemoryObjects, MemorySecrets, MemoryTable  # noqa: E402
@@ -118,12 +119,14 @@ def make(port):
     lock = threading.Lock()
 
     class Invoker:
-        def invoke(self, payload):
+        def invoke(self, payload, budget=900):   # seconds, like the builder Lambda's timeout
             def run():
+                started = time.time()
                 with lock:
-                    builder.handle(payload["sub"], payload["mode"])
+                    builder.handle(payload["sub"], payload["mode"], lambda: budget - (time.time() - started))
             threading.Thread(target=run, daemon=True).start()
 
+    builder.invoke_self = Invoker().invoke
     app = App(settings, table, objects, directory, Invoker())
 
     class Handler(BaseHTTPRequestHandler):
@@ -186,7 +189,12 @@ def make(port):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--port", type=int, default=8140)
+    ap.add_argument("--small-fill", action="store_true",
+                    help="tiny image-fill steps (3 PriceCharting photos per refresh, 20 s image builds) to watch an upload's fill")
     args = ap.parse_args()
+    if args.small_fill:
+        builder_module.FULL_IMAGE_FLAGS = ["--fill-images", "3", "--max-pc-photos", "3", "--fill-seconds", "150"]
+        builder_module.IMAGE_CHUNK, builder_module.MIN_PROGRESS = 20, 1
     if args.port in (8123, 8787):
         sys.exit("pick another port; 8123 is the local binder's")
     if not os.path.isfile(os.path.join(DIST, "index.html")):
