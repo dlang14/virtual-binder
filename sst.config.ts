@@ -90,12 +90,25 @@ export default $config({
           actions: ["s3:GetObject", "s3:PutObject"],
           resources: [$interpolate`${bucketArn}/users/*`, $interpolate`${bucketArn}/shared/*`],
         },
-        { actions: ["s3:ListBucket"], resources: [bucketArn] }, // to restore history/
         {
           actions: ["secretsmanager:GetSecretValue"],
           resources: [justtcgSecretArn, pkmnpricesSecretArn],
         },
       ],
+    });
+
+    // Listing is only needed to restore a user's history/; `permissions` can't carry an IAM condition.
+    new aws.iam.RolePolicy("BuilderListUsers", {
+      role: builder.nodes.role.name,
+      policy: aws.iam.getPolicyDocumentOutput({
+        statements: [
+          {
+            actions: ["s3:ListBucket"],
+            resources: [bucketArn],
+            conditions: [{ test: "StringLike", variable: "s3:prefix", values: ["users/*"] }],
+          },
+        ],
+      }).json,
     });
 
     const apiFn = new sst.aws.Function("Api", {
