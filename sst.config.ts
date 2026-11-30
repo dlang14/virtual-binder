@@ -5,7 +5,18 @@
 // builder and the site. Apply infra/ for the same stage first. See docs/hosting.md.
 
 export default $config({
-  app(input) {
+  async app(input) {
+    // Deploys only go to the expected account. The id stays out of git: VB_AWS_ACCOUNT_ID or a
+    // gitignored .aws-account-id file. The AWS provider refuses any other account.
+    const { existsSync, readFileSync } = await import("node:fs");
+    const accountId = (
+      process.env.VB_AWS_ACCOUNT_ID ??
+      (existsSync(".aws-account-id") ? readFileSync(".aws-account-id", "utf8") : "")
+    ).trim();
+    if (!/^\d{12}$/.test(accountId))
+      throw new Error(
+        "Set the 12-digit AWS account id to deploy to in VB_AWS_ACCOUNT_ID or .aws-account-id (see docs/hosting.md).",
+      );
     return {
       name: "virtual-binder",
       home: "aws",
@@ -15,6 +26,7 @@ export default $config({
         aws: {
           region: "us-east-1",
           profile: process.env.AWS_PROFILE ?? "dlang-sandbox",
+          allowedAccountIds: [accountId],
         },
       },
     };

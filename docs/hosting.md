@@ -92,9 +92,10 @@ read -rs KEY && aws secretsmanager put-secret-value --profile dlang-sandbox --re
 
 ### 5. Deploy the site and API
 
-From the repository root:
+From the repository root. SST refuses to deploy to any account but yours: put your 12-digit account id in `.aws-account-id` at the repository root (gitignored), or set `VB_AWS_ACCOUNT_ID`.
 
 ```bash
+aws sts get-caller-identity --profile dlang-sandbox --query Account --output text > .aws-account-id
 npm ci
 uv sync
 npx sst deploy --stage prod

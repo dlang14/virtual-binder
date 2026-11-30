@@ -45,3 +45,6 @@ infra/**/*.tfstate.*
 infra/**/*.tfvars
 !infra/**/*.tfvars.example
 infra/**/backend.hcl
+.aws-account-id
+infra/tfplan
+**/sst.pyi
