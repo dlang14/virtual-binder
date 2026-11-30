@@ -527,6 +527,8 @@ def parse_args():
                          "Only cards TCGdex has no TCGplayer id for are searched, once each.")
     ap.add_argument("--no-types", action="store_true",
                     help="skip the per-card TCGdex lookups that add Pokemon types (used by My Binders filters)")
+    ap.add_argument("--no-pc-photos", action="store_true",
+                    help="never fetch PriceCharting product photos for rows with no card-database image (the hosted app uses this)")
     return ap.parse_args()
 
 def read_json_file(path, label):
@@ -756,7 +758,7 @@ def main():
         imgs = []
         if e["match"] and e["match"].get("img"):
             imgs.append({"img": e["match"]["img"], "thumb": e["match"].get("thumb") or e["match"]["img"], "source": "db"})
-        else:
+        elif not args.no_pc_photos:
             pc = pc_photo(e["pcId"])
             if pc.get("img"):
                 imgs.append({"img": pc["img"], "thumb": pc.get("thumb") or pc["img"], "source": "pc", "page": pc.get("page")})
