@@ -8,14 +8,14 @@ The hosted site at `myvirtualbinder.com` gives each invited person their own bin
 | --- | --- | --- |
 | Route 53 hosted zone | OpenTofu (`infra/modules/dns`) | DNS for `myvirtualbinder.com`. The domain stays registered at GoDaddy, which points at this zone's name servers. |
 | Cognito user pool, web client, `ADMIN` and `USER` groups | OpenTofu (`infra/modules/auth`) | Sign-in. Only an admin can create accounts; there's no sign-up or self-service password reset. |
-| DynamoDB table | OpenTofu (`infra/modules/data`) | Per-user profile, build status, daily counters and My Binders. |
+| DynamoDB table | OpenTofu (`infra/modules/data`) | Per-user profile, build status, daily counters, My Binders and Pokédex picks. |
 | S3 bucket (private, Block Public Access on) | OpenTofu (`infra/modules/storage`) | Each user's CSV, `binder-data.js` and price history, plus a shared lookup cache with no user data. |
 | Secrets Manager secrets | OpenTofu (`infra/modules/secrets`) | The JustTCG and PkmnPrices API keys. Created empty; you add the values. |
 | SSM parameters under `/virtual-binder/<stage>/` | OpenTofu | Every id SST needs. |
 | HTTP API (API Gateway) with a Cognito JWT authorizer, `Api` and `Builder` Lambdas | SST (`sst.config.ts`) | The API is `hosted/vb_hosted/api.py`; the builder runs `scripts/build.py` for one user at a time. |
 | CloudFront router, site bucket and certificate | SST | Serves the page at the domain and sends `/api/*` to the API. The site bucket is private and read through CloudFront origin access control. |
 
-The browser signs in straight against Cognito (username and password; first-time users must choose a new password). Every API call carries the Cognito access token. API Gateway checks the signature; the handler also requires an access token from this client, membership of `ADMIN` or `USER`, and `ADMIN` for `/api/admin/*`. A revoked account is refused on its next request, even with a token that hasn't expired yet.
+The browser signs in straight against Cognito with username and password (`USER_PASSWORD_AUTH`, over HTTPS); first-time users must choose a new password. My Binders and Pokédex picks are saved to the account, so they follow you between devices. Every API call carries the Cognito access token. API Gateway checks the signature; the handler also requires an access token from this client, membership of `ADMIN` or `USER`, and `ADMIN` for `/api/admin/*`. A revoked account is refused on its next request, even with a token that hasn't expired yet.
 
 ### Limits
 
@@ -120,7 +120,7 @@ aws cognito-idp admin-add-user-to-group --profile dlang-sandbox --region us-east
 
 Use `--group-name ADMIN` for another admin. An account in neither group can sign in but can't use the site. If an invite expires, run the first command again with `--message-action RESEND`. Cognito's built-in email sends at most 50 messages a day, which is plenty for invites.
 
-To revoke or restore someone, open the **Admin** tab. Revoking turns the account off and signs it out everywhere; their data stays until you delete it.
+The **Admin** tab lists everyone with today's price refreshes and card changes against their limits (admins show **Unlimited**). Use it to revoke or restore someone. Revoking turns the account off and signs it out everywhere; their data stays until you delete it.
 
 ## Rolling out changes
 

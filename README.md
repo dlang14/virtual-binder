@@ -146,6 +146,7 @@ Pick a look from the **Theme** menu at the top right of every tab. Your choice i
   - Chrome, Edge and Firefox keep `localStorage` for local `file://` pages.
   - Safari usually blocks storage for local files. The page shows a note when that happens, and picks only last until you close the page.
 - **Export / Import picks:** use the buttons in any region header. Export downloads `picks.json`, covering every region, and Import loads one back. Use this to move picks between browsers.
+- **Hosted site:** picks are saved to your account instead, so they follow you to other devices.
 - **Permanent:** save an exported file as `data/picks.json` and rebuild. Those picks become the defaults in every browser. A choice made in a browser still takes priority.
 
 ## My Binders
