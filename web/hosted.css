@@ -1,0 +1,69 @@
+/* Hosted site only: sign-in screens, Account and Admin tabs, and phone (iPhone Safari) fit for the whole page. */
+html.vb-locked body > :not(#vbAuth) { display: none !important; }
+.vb-auth { min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center;
+  padding: max(20px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); box-sizing: border-box; }
+.vb-card { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 14px; padding: 26px 22px; box-sizing: border-box;
+  background: var(--panel); border: 1px solid rgba(var(--fg-rgb), .1); border-radius: 16px; box-shadow: 0 20px 60px rgba(0, 0, 0, .35); }
+.vb-card h1 { margin: 0; font-size: 26px; }
+.vb-card label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--ink-2); }
+.vb-card input, .vb-panel button, .vb-card button, .vb-file span {
+  font: inherit; font-size: 16px; min-height: 44px; box-sizing: border-box; border-radius: 10px; }   /* 16px: no iOS zoom on focus */
+.vb-card input { background: var(--field); color: var(--ink); border: 1px solid var(--field-edge); padding: 10px 12px; width: 100%; }
+.vb-card button, .vb-panel button { background: var(--accent); color: var(--on-accent); border: 0; padding: 10px 18px; font-weight: 650; cursor: pointer; }
+.vb-card button:disabled, .vb-panel button:disabled { opacity: .5; cursor: default; }
+.vb-sub, .vb-hint, .vb-wait { margin: 0; color: var(--ink-3); font-size: 14px; }
+.vb-err { margin: 0; min-height: 1.2em; color: var(--bad); font-size: 14px; }
+.vb-err:empty { min-height: 0; }
+
+.vb-panel { max-width: 760px; margin: 0 auto; padding: 0 0 20px; }
+.vb-panel h2 { margin: 0 0 10px; }
+.vb-panel h3 { margin: 0 0 6px; font-size: 16px; }
+.vb-box { margin-top: 16px; padding: 16px; background: var(--panel); border: 1px solid rgba(var(--fg-rgb), .1); border-radius: 12px; }
+.vb-box p { margin: 0 0 12px; color: var(--ink-2); font-size: 14px; }
+.vb-box .vb-msg { margin: 10px 0 0; min-height: 1.2em; color: var(--ink); }
+.vb-box .link { background: none; color: var(--accent); padding: 0; min-height: 0; text-decoration: underline; font-size: inherit; }
+.vb-who { color: var(--ink-2); }
+.vb-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; background: rgba(var(--accent-rgb), .18); color: var(--accent); font-size: 12px; }
+.vb-file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.vb-file span { display: inline-flex; align-items: center; padding: 10px 18px; background: var(--accent); color: var(--on-accent); font-weight: 650; cursor: pointer; }
+.vb-file input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
+.vb-panel .vb-quiet { background: transparent; color: var(--ink-2); border: 1px solid var(--field-edge); }
+.vb-users { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+.vb-user { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 14px; background: var(--panel);
+  border: 1px solid rgba(var(--fg-rgb), .1); border-radius: 12px; overflow-wrap: anywhere; }
+.vb-user.off { opacity: .65; }
+.vb-user > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.vb-meta { color: var(--ink-3); font-size: 13px; }
+.vb-user button.danger { background: transparent; color: var(--bad); border: 1px solid var(--bad); flex: none; }
+#accountView[hidden], #adminView[hidden] { display: none; }
+
+/* ---- phones: safe areas, a scrolling tab bar, 44px touch targets, nothing wider than the screen ---- */
+html, body { max-width: 100%; overflow-x: hidden; }
+img { max-width: 100%; }
+.cover { padding-top: max(28px, env(safe-area-inset-top)); }
+.cover, .controls, main, .unmatched, .foot { padding-left: max(24px, env(safe-area-inset-left)); padding-right: max(24px, env(safe-area-inset-right)); }
+.foot { padding-bottom: max(40px, env(safe-area-inset-bottom)); }
+@media (max-width: 760px) {
+  .cover, .controls, main, .unmatched, .foot { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
+  .cover { padding-bottom: 14px; }
+  .controls { gap: 8px; padding-top: 8px; padding-bottom: 8px; }
+  .tabs { order: -1; flex: 1 1 100%; display: flex; flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tabs button { flex: none; min-height: 44px; white-space: nowrap; }
+  .ctl.grow { flex: 1 1 100%; }
+  .ctl select, .ctl input[type=search], .add-form input, .add-ctl select, .add-ctl input, .edit-row select, .edit-row input { font-size: 16px; min-height: 40px; }
+  .seg button, .add-form button, .add-ctl button, .edit-row button, .cfilter button { min-height: 44px; }
+  .stats { width: 100%; }
+  .stat { flex: 1 1 140px; min-width: 0; }
+  .stat.mvp { max-width: none; flex-basis: 100%; }
+  .add-card { flex-direction: column; }
+  .add-card img, .add-card .noimg { width: min(160px, 50%); align-self: center; }
+  .zoom { align-items: flex-start; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    padding: max(14px, env(safe-area-inset-top)) 12px max(14px, env(safe-area-inset-bottom)); }
+  .zoom-card { gap: 14px; }
+  .zoom-card img { max-height: 56vh; max-width: 82vw; }
+  .zoom-info { min-width: 0; width: 100%; max-width: 100%; }
+  .bwrap { grid-template-columns: minmax(0, 1fr); }
+  .vb-user { flex-wrap: wrap; }
+  .vb-user button { width: 100%; }
+}
