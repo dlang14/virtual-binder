@@ -256,7 +256,7 @@
       "It <b>replaces</b> your current collection, including cards you added on this site.</p>" +
       '<label class="vb-file"><input type="file" id="vbFile" accept=".csv,text/csv"><span>Choose CSV file</span></label>' +
       '<p class="vb-msg" id="vbUploadMsg" role="status"></p></div>' +
-      '<div class="vb-box"><h3>Refresh prices</h3><p>Fetch current prices for your whole collection. Uploads count too: <span id="vbLeft">' + esc(limitText(r)) + "</span>.</p>" +
+      '<div class="vb-box"><h3>Refresh prices</h3><p>Fetch current prices for your whole collection and look for images for cards that have none yet. Uploads count too: <span id="vbLeft">' + esc(limitText(r)) + "</span>.</p>" +
       '<button type="button" id="vbRefresh"' + (r.limit != null && r.remaining <= 0 ? " disabled" : "") + ">Refresh prices</button>" +
       '<p class="vb-msg" id="vbRefreshMsg" role="status"></p></div>' +
       '<div class="vb-box"><button type="button" class="vb-quiet" id="vbSignOut">Sign out</button></div></section>';

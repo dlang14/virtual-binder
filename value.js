@@ -52,7 +52,7 @@
   }
   function thumb(x) {
     var e = x.e;
-    return e && e.images && e.images[0] ? '<img src="' + esc(e.images[0].thumb) + '" alt="" loading="lazy">' : "";
+    return e && e.images && e.images[0] ? '<img src="' + esc(e.images[0].thumb) + '" alt="" loading="lazy">' : '<span class="vph" title="No image yet"></span>';
   }
   function moverRows(list) {
     if (!list.length) return '<tr><td colspan="5" class="none">None.</td></tr>';

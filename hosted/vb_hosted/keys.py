@@ -24,5 +24,9 @@ def history(sub: str) -> str:
     return f"users/{_check(sub)}/history/"
 
 
+def images(sub: str) -> str:
+    return f"users/{_check(sub)}/images.json"
+
+
 def upload(sub: str, stamp: str) -> str:
     return f"uploads/{_check(sub)}/{stamp}.csv"

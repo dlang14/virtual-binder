@@ -154,7 +154,7 @@
     }
     var e = D.entries[i], art = e.species && e.species[0] ? DEX[e.species[0] - 1].art : null;
     return '<div class="pocket bslot filled' + VB.pcCls(e.images) + sel + '" draggable="true"' + at + ' data-i="' + i + '">' +
-      VB.imgTag(e.images, { alt: e.name, art: art, fbHtml: "<b>" + esc(e.name) + "</b>#" + esc(e.number) }) + rm +
+      VB.imgTag(e.images, { alt: e.name, art: e.images && e.images.length ? art : null, fbHtml: VB.placeholder(e.name, e.console, e.number) }) + rm +
       VB.capHTML({ name: e.name, title: e.product, variant: e.variant, price: money(e.unitCents), pc: true, chips: [VB.gradeChip(e), VB.priceChips([e])],
         line2: e.console.replace(/^Pokemon /, "") + " #" + e.number }) + "</div>";
   }

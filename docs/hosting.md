@@ -25,6 +25,10 @@ The browser signs in straight against Cognito with username and password (`USER_
 - Each user's builds run one at a time, and each build caps its own price-API requests. To also cap builds across all users, set `BUILDER_RESERVED_CONCURRENCY` (for example `2`) when you run `sst deploy`. It's off by default because a new AWS account's Lambda quota (10) leaves no room to reserve any; ask AWS for a higher quota first.
 - CSV uploads: up to 4 MB and 5,000 rows, with the same columns as the local app.
 
+### Missing images
+
+**Refresh prices** (and an upload) also looks for images of cards that have none, as part of the same refresh; it doesn't use up another refresh. Each refresh asks the card databases again for up to 60 cards and fetches up to 40 PriceCharting photos, and stops looking after 150 seconds. Found images are saved per user in `users/<sub>/images.json` and reused by every later build, so a card with an image is never looked up again. A source that had nothing is asked again after 3 days; a failed request is retried on the next refresh. Adding, editing or removing a card only reuses images found earlier. Cards still without an image show a placeholder with their name, set and number. Details: [README, Missing images](../README.md#missing-images).
+
 ## One-time setup
 
 You need the AWS CLI, [OpenTofu](https://opentofu.org/) 1.8 or later, Node.js 20 or later, [uv](https://docs.astral.sh/uv/), and the `dlang-sandbox` AWS profile signed in. Everything below uses `us-east-1`.

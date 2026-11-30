@@ -461,7 +461,9 @@ class FakeBuild:
         csv_path = args[2]
         with open(csv_path, encoding="utf-8") as f:
             rows = f.read()
-        self.calls.append(SimpleNamespace(args=args, env=env, csv=rows,
+        images = os.path.join(self.root, "data", "cache", "images.json")
+        before = open(images, encoding="utf-8").read() if os.path.exists(images) else None
+        self.calls.append(SimpleNamespace(args=args, env=env, csv=rows, images=before,
                                           history=sorted(os.listdir(os.path.join(self.root, "data", "history", "collection")))))
         if self.code == 0:
             with open(os.path.join(self.root, "binder-data.js"), "w", encoding="utf-8") as f:
@@ -473,6 +475,9 @@ class FakeBuild:
             for name in ("dexset_en_base1.json", "pc_123.json", "completion_sets.json"):
                 with open(os.path.join(cache, name), "w") as f:
                     f.write("[]")
+            if "0" != args[args.index("--fill-images") + 1]:
+                with open(images, "w") as f:
+                    f.write(json.dumps({"rows": {"found": rows.count("\n")}}))
         return SimpleNamespace(returncode=self.code, stdout=self.out, stderr="")
 
 
@@ -496,7 +501,10 @@ class PageBuilder(unittest.TestCase):
         [r] = self.start("u1", "full")
         self.assertEqual((r["ok"], r["mode"]), (True, "full"))
         call = self.run.calls[0]
-        self.assertIn("--no-pc-photos", call.args)
+        self.assertNotIn("--no-pc-photos", call.args)
+        self.assertEqual(call.args[call.args.index("--fill-images") + 1], "60")
+        self.assertEqual(call.args[call.args.index("--max-pc-photos") + 1], "40")
+        self.assertEqual(call.args[call.args.index("--fill-seconds") + 1], "150")
         self.assertEqual(call.args[call.args.index("--max-justtcg-requests") + 1], "30")
         self.assertNotIn("--price-new-only", call.args)
         self.assertIn(b"BINDER_DATA", self.objects.get(keys.view("u1")).data)
@@ -509,6 +517,20 @@ class PageBuilder(unittest.TestCase):
         args = self.run.calls[0].args
         self.assertIn("--price-new-only", args)
         self.assertEqual(args[args.index("--max-justtcg-requests") + 1], "3")
+        self.assertIn("--no-pc-photos", args)
+        self.assertEqual(args[args.index("--fill-images") + 1], "0")   # images found earlier only
+
+    def test_found_images_are_kept_per_user_for_the_next_build(self):
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+        self.start("u1", "full")
+        saved = self.objects.get(keys.images("u1")).data
+        self.start("u2", "full")
+        self.start("u1", "change")
+        self.assertIsNone(self.run.calls[1].images)              # u2 never sees u1's file
+        self.assertEqual(self.run.calls[2].images, saved.decode())  # u1's next build starts from it
+        self.assertEqual(self.objects.get(keys.images("u1")).data, saved)
+        with tarfile.open(fileobj=io.BytesIO(self.objects.get(keys.SHARED_CACHE).data), mode="r:gz") as tar:
+            self.assertNotIn("images.json", tar.getnames())
 
     def test_api_keys_go_only_into_the_build_environment(self):
         self.start("u1", "change")

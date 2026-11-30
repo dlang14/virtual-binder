@@ -1,0 +1,210 @@
+"""Tests for the image fill (scripts/imagefill.py and its lookups in scripts/build.py). Fake cards and fake
+lookups only; temp files only; no network.
+
+Run:  python3 -m unittest discover -s tests -v
+"""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+
+import build  # noqa: E402
+from imagefill import FAILED, FOUND, MISS, RETRY_MISS, ImageFill  # noqa: E402
+
+DAY = 86400
+
+
+def row(pc="1", match_id="tst-1", **match):
+    return {"pcId": pc, "name": "Testmon", "number": "1", "console": "Pokemon Test Set",
+            "match": {"id": match_id, "set": "tst", "number": "1", "source": "TCGdex", **match} if match_id else None}
+
+
+class Lookup:
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), []
+
+    def __call__(self, e):
+        self.calls.append(e["pcId"])
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1_800_000_000
+
+    def __call__(self):
+        return self.now
+
+
+class ImageFillTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name, "images.json")
+        self.clock = Clock()
+
+    def fill(self, db, pc=None, **kw):
+        return ImageFill(self.path, db, pc, clock=self.clock, **kw)
+
+    def test_a_found_image_is_saved_and_never_looked_up_again(self):
+        db = Lookup((FOUND, {"img": "big.png", "thumb": "small.png"}))
+        f = self.fill([db])
+        self.assertEqual(f.find(row()), {"img": "big.png", "thumb": "small.png", "source": "db"})
+        f.save()
+        self.clock.now += 365 * DAY
+        again = self.fill([db])
+        self.assertEqual(again.find(row())["img"], "big.png")
+        self.assertEqual(db.calls, ["1"])
+        self.assertEqual(again.stats["cached"], 1)
+
+    def test_pricecharting_is_tried_after_the_card_databases(self):
+        db, pc = Lookup((MISS, None)), Lookup((FOUND, {"img": "pc.jpg", "page": "https://example.test/p"}))
+        hit = self.fill([db], pc).find(row())
+        self.assertEqual((hit["source"], hit["thumb"], hit["page"]), ("pc", "pc.jpg", "https://example.test/p"))
+
+    def test_none_anywhere_waits_before_asking_again(self):
+        db, pc = Lookup((MISS, None)), Lookup((MISS, None))
+        f = self.fill([db], pc)
+        self.assertIsNone(f.find(row()))
+        f.save()
+        self.clock.now += RETRY_MISS - 60
+        f = self.fill([db], pc)
+        self.assertIsNone(f.find(row()))
+        self.assertEqual((len(db.calls), f.stats["known_missing"]), (1, 1))
+        self.clock.now += 120
+        self.fill([db], pc).find(row())
+        self.assertEqual(len(db.calls), 2)
+
+    def test_a_failed_request_is_retried_on_the_next_build(self):
+        db = Lookup((FAILED, None), (FOUND, {"img": "late.png"}))
+        f = self.fill([db])
+        self.assertIsNone(f.find(row()))
+        f.save()
+        self.assertFalse(os.path.exists(self.path))   # nothing worth remembering
+        self.assertEqual(self.fill([db]).find(row())["img"], "late.png")
+
+    def test_a_source_left_out_this_build_is_still_asked_later(self):
+        db, pc = Lookup((MISS, None)), Lookup((FOUND, {"img": "pc.jpg"}))
+        f = self.fill([db], None)          # e.g. a build run with --no-pc-photos
+        f.find(row())
+        f.save()
+        hit = self.fill([db], pc).find(row())
+        self.assertEqual(hit["img"], "pc.jpg")
+        self.assertEqual(len(db.calls), 1)  # the database already said no recently
+
+    def test_lookups_stop_at_the_budget_and_the_rest_wait(self):
+        db = Lookup((MISS, None))
+        f = self.fill([db], max_lookups=2)
+        for pc in "123":
+            f.find(row(pc))
+        self.assertEqual((db.calls, f.stats["deferred"]), (["1", "2"], 1))
+
+    def test_pricecharting_has_its_own_budget(self):
+        pc = Lookup((MISS, None))
+        f = self.fill([], pc, max_pc=1)
+        f.find(row("1"))
+        f.find(row("2"))
+        self.assertEqual(pc.calls, ["1"])
+
+    def test_lookups_stop_at_the_time_limit(self):
+        def slow(e):
+            self.clock.now += 100
+            return MISS, None
+        f = self.fill([slow], seconds=150)
+        for pc in "123":
+            f.find(row(pc))
+        self.assertEqual((f.used, f.stats["deferred"]), (2, 1))
+
+    def test_zero_budget_uses_only_earlier_finds(self):
+        found = Lookup((FOUND, {"img": "x.png"}))
+        f = self.fill([found])
+        f.find(row("1"))
+        f.save()
+        f = self.fill([found], max_lookups=0)
+        self.assertEqual(f.find(row("1"))["img"], "x.png")
+        self.assertIsNone(f.find(row("2")))
+        self.assertEqual(found.calls, ["1"])
+
+    def test_lookups_that_do_not_apply_cost_nothing(self):
+        db = Lookup(None)
+        f = self.fill([db], max_lookups=1)
+        f.find(row("1", match_id=None))
+        f.find(row("2", match_id=None))
+        self.assertEqual(f.used, 0)
+
+    def test_a_different_match_is_a_different_card(self):
+        db = Lookup((FOUND, {"img": "a.png"}), (FOUND, {"img": "b.png"}))
+        f = self.fill([db])
+        f.find(row("1", "tst-1"))
+        self.assertEqual(f.find(row("1", "tst-2"))["img"], "b.png")
+
+    def test_a_damaged_cache_file_is_ignored(self):
+        with open(self.path, "w") as fh:
+            fh.write("{not json")
+        self.assertEqual(self.fill([Lookup((FOUND, {"img": "x.png"}))]).find(row())["img"], "x.png")
+
+
+class BuildLookups(unittest.TestCase):
+    """The lookups in scripts/build.py, with the network replaced."""
+
+    def setUp(self):
+        self.answers, self.urls = {}, []
+        real_get, real_pc = build.get_json, build.pc_photo
+        self.addCleanup(setattr, build, "get_json", real_get)
+        self.addCleanup(setattr, build, "pc_photo", real_pc)
+        build.get_json = self.fake_get
+        self.pools = {"Pokemon Test Set": {"cfg": {"ptcg": ["tst"], "dex": ["tst"]}},
+                      "Pokemon Classic Test": {"cfg": {"ptcg": ["new"], "dex": ["new"], "classic_dex": ["new-c"]}},
+                      "Pokemon Japanese Test": {"cfg": {"dex": ["JT"], "lang": "ja", "number_only": True}}}
+        (self.dex, self.ptcg, self.orig), self.pc = build.image_lookups(self.pools)
+
+    def fake_get(self, url, cache_name, max_age=None, tries=5, timeout=60):
+        self.urls.append(url)
+        for part, answer in self.answers.items():
+            if part in url:
+                return answer
+        return None
+
+    def test_tcgdex_is_asked_for_the_card_itself(self):
+        self.answers["tcgdex.net/v2/en/cards/tst-1"] = {"image": "https://assets.example.test/tst/1"}
+        self.assertEqual(self.dex(row()), (FOUND, {"img": "https://assets.example.test/tst/1/high.webp",
+                                                   "thumb": "https://assets.example.test/tst/1/low.webp"}))
+        self.answers["tcgdex.net/v2/en/cards/tst-1"] = {"name": "Testmon"}
+        self.assertEqual(self.dex(row()), (MISS, None))
+        self.assertIsNone(self.dex(row(source="Pokemon TCG API")))
+
+    def test_pokemon_tcg_api_only_in_the_rows_own_sets_and_only_the_same_card(self):
+        self.answers["pokemontcg.io"] = {"data": [
+            {"name": "Othermon", "number": "1", "images": {"small": "o.png", "large": "O.png"}},
+            {"name": "Testmon", "number": "1", "images": {"small": "t.png", "large": "T.png"}}]}
+        self.assertEqual(self.ptcg(row()), (FOUND, {"img": "T.png", "thumb": "t.png"}))
+        self.assertIn("set.id%3Atst", self.urls[-1])
+        self.answers["pokemontcg.io"] = {"data": [{"name": "Othermon", "number": "1", "images": {"small": "o.png"}}]}
+        self.assertEqual(self.ptcg(row()), (MISS, None))
+        self.assertIsNone(self.ptcg({**row(), "console": "Pokemon Japanese Test"}))
+        self.assertIsNone(self.ptcg({**row(match_id=None), "console": "Pokemon Unmapped Promos"}))
+
+    def test_a_failed_request_reads_as_failed_not_missing(self):
+        self.assertEqual(self.dex(row()), (FAILED, None))
+        self.assertEqual(self.ptcg(row()), (FAILED, None))
+
+    def test_classic_reprints_borrow_the_original_print(self):
+        e = {**row(), "console": "Pokemon Classic Test"}
+        e["match"]["set"] = "new-c"
+        self.answers["pokemontcg.io"] = {"data": [{"name": "Testmon", "number": "1", "images": {"small": "s.png", "large": "L.png"}}]}
+        self.assertEqual(self.orig(e), (FOUND, {"img": "L.png", "thumb": "s.png"}))
+        self.assertIsNone(self.orig(row()))
+
+    def test_pricecharting_answers(self):
+        for photo, want in (({"img": "1600.jpg", "thumb": "240.jpg", "page": "p", "status": 200}, FOUND),
+                            ({"img": None, "status": 200}, MISS), ({"img": None, "status": 404}, MISS),
+                            ({"img": None}, MISS), ({"img": None, "status": 0}, FAILED),
+                            ({"img": None, "status": 429}, FAILED), ({"img": None, "status": 503}, FAILED)):
+            build.pc_photo = lambda pc_id, photo=photo: photo
+            self.assertEqual(self.pc(row())[0], want, photo)
+
+
+if __name__ == "__main__":
+    unittest.main()

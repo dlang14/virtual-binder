@@ -2,7 +2,7 @@
 
 Event: {"sub": "<cognito sub>", "mode": "full" | "change"}. The build runs in a scratch copy of the repo layout under
 /tmp. Before every build the user's files there are wiped (a warm container may have built someone else's page), then
-the user's collection and value history are fetched from S3, plus the shared card / price cache and TCGplayer id
+the user's collection, value history and found images are fetched from S3, plus the shared card / price cache and TCGplayer id
 registry, which hold no user data. API keys come from Secrets Manager and only ever go into the build's environment.
 """
 from __future__ import annotations
@@ -24,8 +24,12 @@ from .settings import Settings
 PENDING = re.compile(r"(\d+) row\(s\) wait on a price")
 SNAPSHOT = re.compile(r"^\d{4}-\d{2}-\d{2}\.json$")
 # Per-user or PriceCharting-derived cache files that must not be shared between users.
-PRIVATE_CACHE = re.compile(r"^(pc_.*|completion_sets)\.json$")
-CHANGE_FLAGS = ["--price-new-only", "--max-justtcg-requests", "3", "--max-pkmnprices-requests", "3"]
+PRIVATE_CACHE = re.compile(r"^(pc_.*|completion_sets|images)\.json$")
+IMAGE_SUMMARY = re.compile(r"^image fill: .*$", re.M)
+# Change builds reuse images found earlier; full builds (upload, refresh) look for missing ones within a time budget.
+CHANGE_FLAGS = ["--price-new-only", "--max-justtcg-requests", "3", "--max-pkmnprices-requests", "3",
+                "--no-pc-photos", "--fill-images", "0"]
+FULL_IMAGE_FLAGS = ["--fill-images", "60", "--max-pc-photos", "40", "--fill-seconds", "150"]
 HEADER = ("id,product-name,console-name,price-in-pennies,include-string,condition-string,condition-id,sku,notes,"
           "cost-basis-in-pennies,quantity,date-entered,date-purchased,grading-company,grading-cert-id,folder\n")
 
@@ -61,8 +65,8 @@ class Builder:
         self._prepare()
         started = time.time()
         csv_path = os.path.join(self.data, "collection.csv")
-        flags = ["--no-pc-photos", "--sets", "none"]
-        flags += CHANGE_FLAGS if mode == "change" else ["--max-justtcg-requests", str(self.s.full_max_justtcg)]
+        flags = ["--sets", "none"]
+        flags += CHANGE_FLAGS if mode == "change" else ["--max-justtcg-requests", str(self.s.full_max_justtcg), *FULL_IMAGE_FLAGS]
         blob = self.objects.get(keys.collection(sub))
         with open(csv_path, "wb") as f:
             f.write(blob.data if blob else HEADER.encode())
@@ -76,9 +80,17 @@ class Builder:
             if h:
                 with open(os.path.join(hist, name), "wb") as f:
                     f.write(h.data)
+        images = os.path.join(self.cache, "images.json")
+        found_before = self.objects.get(keys.images(sub))
+        if found_before:
+            with open(images, "wb") as f:
+                f.write(found_before.data)
         p = self.run([sys.executable, os.path.join(self.root, "scripts", "build.py"), csv_path, *flags], cwd=self.root,
                      env=self._env(), capture_output=True, text=True, timeout=840)
         out = (p.stdout or "") + (p.stderr or "")
+        summary = IMAGE_SUMMARY.search(out)
+        if summary:
+            print(summary.group(0), flush=True)   # counts only; no card names
         if p.returncode != 0:
             lines = [ln for ln in out.splitlines() if ln.strip()]
             return {"ok": False, "message": (lines[-1] if lines else "build failed")[:300], "pending": 0, "mode": mode}
@@ -89,6 +101,9 @@ class Builder:
             if SNAPSHOT.match(name) and os.path.getmtime(path) >= started - 1:
                 with open(path, "rb") as f:
                     self.objects.put(keys.history(sub) + name, f.read(), "application/json")
+        if os.path.exists(images) and os.path.getmtime(images) >= started - 1:
+            with open(images, "rb") as f:
+                self.objects.put(keys.images(sub), f.read(), "application/json")
         self._push_shared(started)
         found = PENDING.search(out)
         return {"ok": True, "message": "", "pending": int(found.group(1)) if found else 0, "mode": mode}

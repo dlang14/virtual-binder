@@ -35,7 +35,7 @@ Ownership is split by how often things change:
 
 SST reads every id it needs from SSM, so the two never share state files. Only the `prod` stage gets the domain.
 
-**Python Lambdas reuse `scripts/`.** The builder runs `scripts/build.py` as a subprocess against the user's CSV, and the API wraps `scripts/serve.py`'s `make_service` for search, add, edit and remove. CSV parsing, matching, pricing and the page data are the same code as the local app, so the two can't drift. The hosted build passes `--no-pc-photos` and `--sets none`, so it never scrapes PriceCharting.
+**Python Lambdas reuse `scripts/`.** The builder runs `scripts/build.py` as a subprocess against the user's CSV, and the API wraps `scripts/serve.py`'s `make_service` for search, add, edit and remove. CSV parsing, matching, pricing and the page data are the same code as the local app, so the two can't drift. The hosted build passes `--sets none`. Full builds fetch PriceCharting photos only for cards with no card-database image, capped per build (see section 6); change builds pass `--no-pc-photos`.
 
 ## 3. Data
 
@@ -49,7 +49,7 @@ SST reads every id it needs from SSM, so the two never share state files. Only t
 | `BINDERS` | My Binders store |
 | `PICKS` | Pokédex picks: `{dex number: entry key}` (`""` clears a default) |
 
-**S3** (data bucket): `users/<sub>/collection.csv`, `users/<sub>/binder-data.js`, `users/<sub>/history/<date>.json`, `uploads/<sub>/<stamp>.csv` (raw uploads, kept 30 days) and `shared/` (a lookup cache and the TCGplayer id registry, which hold no user data; PriceCharting-derived cache files are left out). The `<sub>` always comes from the verified token.
+**S3** (data bucket): `users/<sub>/collection.csv`, `users/<sub>/binder-data.js`, `users/<sub>/history/<date>.json`, `users/<sub>/images.json` (images found for cards the databases had none for), `uploads/<sub>/<stamp>.csv` (raw uploads, kept 30 days) and `shared/` (a lookup cache and the TCGplayer id registry, which hold no user data; PriceCharting-derived cache files are left out). The `<sub>` always comes from the verified token.
 
 ## 4. API
 
@@ -78,6 +78,7 @@ Collection edits use S3 conditional writes (`If-Match` / `If-None-Match`), so tw
 ## 6. Builds and the price budget
 
 - A build is one run of `build.py` for one user. **Change** builds (after an add, edit or remove) price only new cards and spend at most 3 JustTCG and 3 PkmnPrices requests. **Full** builds (upload or refresh) spend at most 30 JustTCG requests (`FULL_MAX_JUSTTCG_REQUESTS`).
+- Images: for cards matched without an image, a full build asks the card databases again for up to 60 cards, fetches up to 40 PriceCharting photos, and stops after 150 seconds (`--fill-images 60 --max-pc-photos 40 --fill-seconds 150`). Results go to `users/<sub>/images.json`, restored before every build and never put in the shared cache. Change builds use only images found earlier (`--no-pc-photos --fill-images 0`). The builder logs one line of counts per build, no card names.
 - One build per user at a time (a DynamoDB lock with a queued follow-up; a full build queued behind a change wins). A build stuck for 20 minutes is restarted.
 - The per-user lock and the per-build request caps above keep spending of the free JustTCG quota (100 requests a day) in check. An optional `BUILDER_RESERVED_CONCURRENCY` caps builds across all users; it's off by default because new accounts have a 10-concurrency Lambda quota and can't reserve any.
 
@@ -108,7 +109,7 @@ The domain stays registered at GoDaddy. OpenTofu creates the Route 53 hosted zon
 | --- | --- | --- |
 | API keys in SSM SecureString | Secrets Manager | per-secret access control and rotation; keys stay out of SSM listings |
 | TypeScript Lambdas porting the Python | Python 3.12 Lambdas reusing `scripts/` | one implementation for local and hosted, nothing to keep in sync |
-| Disconnect from PriceCharting; own collection model in DynamoDB | the user's PriceCharting CSV stays the collection, stored per user in S3; PriceCharting photos off | keeps every existing tab and parsing rule working unchanged |
+| Disconnect from PriceCharting; own collection model in DynamoDB | the user's PriceCharting CSV stays the collection, stored per user in S3; PriceCharting photos only for cards with no database image, capped per refresh | keeps every existing tab and parsing rule working unchanged |
 | Three tables, nightly refresh, shared price planner | one table; user-triggered refreshes with daily limits and per-build request caps | simpler, and enough for invite-only use on the free tier |
 | Picks and binders ported later | My Binders and Pokédex picks saved per user from the start | follow the user across devices |
 | Generic CSV import, needs-review queue, CSV/JSON export | not built | PriceCharting export only for now |

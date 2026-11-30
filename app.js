@@ -32,9 +32,14 @@
     var list = (srcs || []).map(function (x) { return { u: opts.large ? x.img : (x.thumb || x.img), s: x.source }; });
     var fbArt = opts.art ? ' data-fb-art="' + esc(opts.art) + '"' : "";
     var fbHtml = opts.fbHtml ? ' data-fb-html="' + esc(opts.fbHtml) + '"' : "";
-    if (!list.length) return opts.art ? '<img class="art owned-art" src="' + esc(opts.art) + '" alt="">' : '<div class="noimg">' + (opts.fbHtml || "") + "</div>";
+    if (!list.length) return opts.art ? '<img class="art owned-art" src="' + esc(opts.art) + '" alt="">' : '<div class="noimg' + (opts.fbHtml ? " ph" : "") + '">' + (opts.fbHtml || "") + "</div>";
     return '<img' + (opts.lazy ? ' loading="lazy"' : "") + ' src="' + esc(list[0].u) + '" alt="' + esc(opts.alt || "") + '" data-srcs="' + esc(JSON.stringify(list)) + '" data-i="0"' + fbArt + fbHtml + ">" +
       '<span class="tag pcmark" title="Photo from PriceCharting (no card-database image)">PC photo</span>';
+  }
+  // Card-shaped stand-in while a card has no image: name, set and number. A later refresh looks for one.
+  function placeholder(name, set, number) {
+    return '<span class="ph-tag">No image yet</span><b>' + esc(name) + '</b><span class="ph-set">' + esc(String(set || "").replace(/^Pokemon /, "")) +
+      "</span>" + (number ? '<span class="ph-no">#' + esc(number) + "</span>" : "");
   }
   var firstSrc = function (srcs) { return srcs && srcs[0] ? srcs[0].source : null; };
   var pcCls = function (srcs) { return firstSrc(srcs) === "pc" ? " src-pc" : ""; };
@@ -50,7 +55,7 @@
     var art = im.getAttribute("data-fb-art");
     if (art) { im.className = "art owned-art"; im.src = art; return; }
     if (im.id === "zoomImg") { im.style.display = "none"; return; }
-    var d = document.createElement("div"); d.className = "noimg"; d.innerHTML = im.getAttribute("data-fb-html") || "Image unavailable"; im.replaceWith(d);
+    var d = document.createElement("div"); d.className = im.hasAttribute("data-fb-html") ? "noimg ph" : "noimg"; d.innerHTML = im.getAttribute("data-fb-html") || "Image unavailable"; im.replaceWith(d);
   }, true);
   function setZoomImg(srcs, art) {
     var z = $("zoomImg"), list = (srcs || []).map(function (x) { return { u: x.img, s: x.source }; });
@@ -166,7 +171,7 @@
     var cap = capHTML({ name: p.name, variant: p.variant, price: money(p.unitCents), pc: true,
       chips: [gradeChip(p), priceChips(p.rows), p.qty > 1 ? chip("×" + p.qty, "qty") : ""],
       line2: "#" + p.number + (p.qty > 1 ? " · " + money(p.valueCents) + " total" : "") });
-    var img = imgTag(p.images, { lazy: true, alt: p.name, fbHtml: "<b>" + esc(p.name) + "</b>#" + esc(p.number) + "<br>No image in the card databases yet" });
+    var img = imgTag(p.images, { lazy: true, alt: p.name, fbHtml: placeholder(p.name, setsByKey[p.set] ? setsByKey[p.set].name : p.set, p.number) });
     return '<div class="pocket' + pcCls(p.images) + '" data-k="' + esc(p.key) + '">' + img +
       cap + "</div>";
   }
@@ -457,7 +462,7 @@
   // Shared helpers for the feature scripts (binders.js, ...), which load after this file.
   window.VB = {
     capHTML: capHTML, chip: chip, gradeChip: gradeChip, priceChips: priceChips, priceDetail: priceDetail,
-    D: D, $: $, money: money, esc: esc, numKey: numKey, imgTag: imgTag, pcCls: pcCls, firstSrc: firstSrc, setZoomImg: setZoomImg,
+    D: D, $: $, money: money, esc: esc, numKey: numKey, imgTag: imgTag, placeholder: placeholder, pcCls: pcCls, firstSrc: firstSrc, setZoomImg: setZoomImg,
     DEX: DEX, byEntryKey: byEntryKey, byPcId: byPcId, setsByKey: setsByKey, showTab: showTab,
     registerTab: function (tab, viewId, show, hash) { VIEWS[tab] = [viewId]; EXT[tab] = { show: show, hash: hash || tab }; }
   };
