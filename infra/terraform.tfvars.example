@@ -1,0 +1,9 @@
+# Copy to terraform.tfvars (gitignored) and fill in.
+admin_email = "you@example.com"
+
+# Defaults, change only if needed:
+# aws_profile         = "dlang-sandbox"
+# stage               = "prod"
+# domain_name         = "myvirtualbinder.com"
+# refresh_token_days  = 30
+# deletion_protection = true
