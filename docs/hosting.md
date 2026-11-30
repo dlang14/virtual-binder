@@ -1,0 +1,144 @@
+# Hosting Virtual Binder on AWS
+
+The hosted site at `myvirtualbinder.com` gives each invited person their own binder, built from their own PriceCharting export. Nothing here changes the local app: `python3 scripts/serve.py` and `python3 scripts/build.py` work as before.
+
+## How it fits together
+
+| Piece | Owned by | What it does |
+| --- | --- | --- |
+| Route 53 hosted zone | OpenTofu (`infra/modules/dns`) | DNS for `myvirtualbinder.com`. The domain stays registered at GoDaddy, which points at this zone's name servers. |
+| Cognito user pool, web client, `ADMIN` and `USER` groups | OpenTofu (`infra/modules/auth`) | Sign-in. Only an admin can create accounts; there's no sign-up or self-service password reset. |
+| DynamoDB table | OpenTofu (`infra/modules/data`) | Per-user profile, build status, daily counters and My Binders. |
+| S3 bucket (private, Block Public Access on) | OpenTofu (`infra/modules/storage`) | Each user's CSV, `binder-data.js` and price history, plus a shared lookup cache with no user data. |
+| Secrets Manager secrets | OpenTofu (`infra/modules/secrets`) | The JustTCG and PkmnPrices API keys. Created empty; you add the values. |
+| SSM parameters under `/virtual-binder/<stage>/` | OpenTofu | Every id SST needs. |
+| HTTP API (API Gateway) with a Cognito JWT authorizer, `Api` and `Builder` Lambdas | SST (`sst.config.ts`) | The API is `hosted/vb_hosted/api.py`; the builder runs `scripts/build.py` for one user at a time. |
+| CloudFront router, site bucket and certificate | SST | Serves the page at the domain and sends `/api/*` to the API. The site bucket is private and read through CloudFront origin access control. |
+
+The browser signs in straight against Cognito (username and password; first-time users must choose a new password). Every API call carries the Cognito access token. API Gateway checks the signature; the handler also requires an access token from this client, membership of `ADMIN` or `USER`, and `ADMIN` for `/api/admin/*`. A revoked account is refused on its next request, even with a token that hasn't expired yet.
+
+### Limits
+
+- `USER`: 3 price refreshes a day (uploading a CSV counts as one) and 100 card adds, edits or removals a day. Counters reset at midnight UTC.
+- `ADMIN`: no limits.
+- Set different values with `REFRESH_DAILY_LIMIT`, `CHANGE_DAILY_LIMIT` and `FULL_MAX_JUSTTCG_REQUESTS` (JustTCG requests one refresh may spend, default 30) in the environment when you run `sst deploy`.
+- The builder runs at most 2 at once across all users, so everyone together stays inside the free price-API quotas.
+- CSV uploads: up to 4 MB and 5,000 rows, with the same columns as the local app.
+
+## One-time setup
+
+You need the AWS CLI, [OpenTofu](https://opentofu.org/) 1.8 or later, Node.js 20 or later, [uv](https://docs.astral.sh/uv/), and the `dlang-sandbox` AWS profile signed in. Everything below uses `us-east-1`.
+
+### 1. Create the state bucket
+
+OpenTofu keeps its state in an S3 bucket you create once:
+
+```bash
+ACCOUNT=$(aws sts get-caller-identity --profile dlang-sandbox --query Account --output text)
+STATE=virtual-binder-tofu-state-$ACCOUNT
+aws s3api create-bucket --bucket "$STATE" --region us-east-1 --profile dlang-sandbox
+aws s3api put-public-access-block --bucket "$STATE" --profile dlang-sandbox \
+  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+aws s3api put-bucket-versioning --bucket "$STATE" --versioning-configuration Status=Enabled --profile dlang-sandbox
+```
+
+### 2. Apply the infrastructure
+
+```bash
+cd infra
+cp backend.hcl.example backend.hcl                 # then put your account id in the bucket name
+cp terraform.tfvars.example terraform.tfvars       # then set admin_email to your own address
+tofu init -backend-config=backend.hcl
+tofu plan -out tfplan
+tofu apply tfplan
+tofu output name_servers
+```
+
+`backend.hcl` and `terraform.tfvars` are gitignored; keep your email and account id in them, not in committed files. If you set `admin_email`, Cognito emails that address a temporary password and the account joins `ADMIN`. The temporary password lasts 7 days.
+
+### 3. Point GoDaddy at Route 53
+
+Do this right after `tofu apply`; the certificate in step 5 can't be issued until the delegation works.
+
+1. Run `tofu output name_servers` in `infra/`. You get four names like `ns-123.awsdns-45.com`. Copy them without any trailing dot.
+2. Sign in at [godaddy.com](https://www.godaddy.com/) and open **My Products**.
+3. Next to **myvirtualbinder.com**, select **DNS** (or open the domain and choose **Manage DNS**).
+4. If **DNSSEC** is turned on for the domain, turn it off first. Route 53 isn't signing this zone, and leaving DNSSEC on at GoDaddy would make the domain stop resolving.
+5. Open the **Nameservers** tab and select **Change Nameservers**.
+6. Choose **I'll use my own nameservers**.
+7. Enter the four Route 53 names, one per box. Select **Add Nameserver** to get a third and fourth box.
+8. Select **Save**, then confirm the warning that GoDaddy DNS records stop applying.
+9. Check the delegation. It often takes under an hour, but can take up to 48:
+
+   ```bash
+   dig NS myvirtualbinder.com +short
+   dig NS myvirtualbinder.com @8.8.8.8 +short
+   ```
+
+   Both should list the four `awsdns` names.
+
+Records you had at GoDaddy (email forwarding, for example) stop working once the name servers change; recreate any you need in the Route 53 zone. Keep the zone in place afterwards. A new zone gets new name servers, and you'd have to repeat these steps.
+
+### 4. Add the price API keys (optional)
+
+Without keys, cards show PriceCharting prices from each user's export, the same as the local app. To add keys without leaving them in your shell history:
+
+```bash
+read -rs KEY && aws secretsmanager put-secret-value --profile dlang-sandbox --region us-east-1 \
+  --secret-id virtual-binder/prod/justtcg-api-key --secret-string "$KEY"; unset KEY
+read -rs KEY && aws secretsmanager put-secret-value --profile dlang-sandbox --region us-east-1 \
+  --secret-id virtual-binder/prod/pkmnprices-api-key --secret-string "$KEY"; unset KEY
+```
+
+### 5. Deploy the site and API
+
+From the repository root:
+
+```bash
+npm ci
+uv sync
+npx sst deploy --stage prod
+```
+
+The stage name has to match the OpenTofu `stage` (default `prod`), because SST reads `/virtual-binder/prod/*` from SSM. Only the `prod` stage gets the domain (and `www.` redirects to it). Other stages deploy to a CloudFront URL, and each needs its own `tofu apply` with that `stage`.
+
+The first deploy issues a certificate and creates a CloudFront distribution, which can take 15 to 30 minutes. Then open `https://myvirtualbinder.com` and sign in with the invite email.
+
+### 6. Invite people
+
+There's no sign-up page. Create each account from the CLI:
+
+```bash
+POOL=$(cd infra && tofu output -raw user_pool_id)
+EMAIL=friend@example.com
+aws cognito-idp admin-create-user --profile dlang-sandbox --region us-east-1 --user-pool-id "$POOL" \
+  --username "$EMAIL" --user-attributes Name=email,Value="$EMAIL" Name=email_verified,Value=true \
+  --desired-delivery-mediums EMAIL
+aws cognito-idp admin-add-user-to-group --profile dlang-sandbox --region us-east-1 --user-pool-id "$POOL" \
+  --username "$EMAIL" --group-name USER
+```
+
+Use `--group-name ADMIN` for another admin. An account in neither group can sign in but can't use the site. If an invite expires, run the first command again with `--message-action RESEND`. Cognito's built-in email sends at most 50 messages a day, which is plenty for invites.
+
+To revoke or restore someone, open the **Admin** tab. Revoking turns the account off and signs it out everywhere; their data stays until you delete it.
+
+## Rolling out changes
+
+- Site or API code: `npx sst deploy --stage prod`.
+- Infrastructure: `tofu plan` and `tofu apply` in `infra/`, then `npx sst deploy` if an output changed.
+- The table and user pool have deletion protection, the data bucket can't be destroyed while it holds files, and SST keeps its resources on removal in `prod`, so a bad plan or `sst remove` doesn't delete people's data.
+
+## Try it locally without AWS
+
+`hosted/devstack.py` runs the hosted page with a fake sign-in, the real API and the real builder, all in memory:
+
+```bash
+VB_USER_POOL_CLIENT_ID=dev VB_COGNITO_ENDPOINT=http://127.0.0.1:8140/cognito/ node web/build.mjs
+python3 hosted/devstack.py --port 8140
+```
+
+Then open `http://127.0.0.1:8140` and sign in as `admin@example.test` with `Admin-pass-123`, or as `friend@example.test` with the temporary password `Temp-pass-123`. It's for testing only: tokens aren't signed, and everything is forgotten when it stops.
+
+## Costs
+
+At a handful of users this is mostly the Route 53 zone ($0.50 a month), Secrets Manager ($0.40 per secret a month) and a little CloudFront, Lambda and DynamoDB usage. Cognito is free at this size.

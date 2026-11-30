@@ -282,10 +282,16 @@ PKMNPRICES_API_KEY=...
 
 A search page would call `search()`, let the person pick a card, a condition and a printing, then call `price_many()` with one item.
 
+## Hosted version
+
+`myvirtualbinder.com` runs the same binder for invited friends, each with their own collection: sign in, upload your PriceCharting CSV from the **Account** tab, and add or edit cards as usual. It's AWS infrastructure in `infra/` (OpenTofu) plus an API, a page builder and the site in `sst.config.ts` (SST). See [docs/hosting.md](docs/hosting.md) for setup, the GoDaddy DNS steps, inviting people and limits.
+
 ## Tests
 
 ```bash
 python3 -m unittest discover -s tests -v
+npm run typecheck                                  # sst.config.ts
+(cd infra && tofu fmt -check -recursive && tofu init -backend=false && tofu validate)
 ```
 
 The tests use made-up cards and make no network requests.
@@ -334,6 +340,11 @@ add.js              Add cards tab and the edit / remove panel
 scripts/pricing/    per-condition pricing: card catalog, pricing service, JustTCG client (see Pricing)
 tests/              unit tests (python3 -m unittest discover -s tests)
 data/sample-collection.csv   made-up example rows to try the site
+hosted/vb_hosted/    hosted API and page builder (AWS Lambda)
+hosted/devstack.py  local preview of the hosted site with a fake sign-in
+web/                hosted page build: sign-in, Account and Admin tabs, iPhone layout
+infra/              OpenTofu: DNS zone, Cognito, DynamoDB, S3, secrets
+sst.config.ts       SST: API, builder Lambda, CloudFront site and domain
 ```
 
 ## Data sources and credits
