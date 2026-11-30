@@ -343,6 +343,23 @@ class Api(unittest.TestCase):
         self.assertIsNone(self.call("GET", "/api/binders", sub="sub-admin", groups="[ADMIN]")[1]["store"])
         self.assertEqual(self.call("PUT", "/api/binders", {"store": "nope"})[0], 400)
 
+    def test_pokedex_picks_are_saved_per_user(self):
+        self.assertEqual(self.call("GET", "/api/picks"), (200, {"picks": None}))
+        picks = {"1": "123|NM|", "25": "456|LP|holo", "150": ""}   # "" clears a default pick
+        self.assertEqual(self.call("PUT", "/api/picks", {"picks": picks}), (200, {"saved": True}))
+        self.assertEqual(self.call("GET", "/api/picks")[1]["picks"], picks)
+        self.assertIsNone(self.call("GET", "/api/picks", sub="sub-admin", groups="[ADMIN]")[1]["picks"])
+        self.assertEqual(self.call("PUT", "/api/picks", {"picks": {}})[0], 200)
+        self.assertEqual(self.call("GET", "/api/picks")[1]["picks"], {})
+
+    def test_bad_pokedex_picks_are_refused(self):
+        for bad in ("nope", ["1"], {"bulbasaur": "1"}, {"0": "1"}, {"1": 5}, {"1": "x" * 401},
+                    {str(i): "k" for i in range(1, 1102)}):
+            status, out = self.call("PUT", "/api/picks", {"picks": bad})
+            self.assertEqual(status, 400, bad if not isinstance(bad, dict) or len(bad) < 5 else "too many")
+        self.assertEqual(self.call("GET", "/api/picks")[1]["picks"], None)
+        self.assertEqual(self.call("PUT", "/api/picks", {"picks": {"1": "a"}}, sub="sub-none", groups="[]")[0], 403)
+
     def test_admin_routes_are_admin_only(self):
         for method, path in (("GET", "/api/admin/users"), ("POST", "/api/admin/users/sub-admin/disable")):
             status, out = self.call(method, path, {} if method == "POST" else None)

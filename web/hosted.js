@@ -5,7 +5,7 @@
 (function () {
   "use strict";
   var C = window.VB_CONFIG || {};
-  var RT_KEY = "vb.session.v1", BKEY = "virtualBinder.binders.v1";
+  var RT_KEY = "vb.session.v1", BKEY = "virtualBinder.binders.v1", PKEY = "pokemonBinder.kantoPicks.v1";   // keys binders.js and app.js use
   var session = { access: null, exp: 0, refresh: null, email: "" }, me = null, refreshing = null;
   var realFetch = window.fetch.bind(window);
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (ch) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]; }); };
@@ -70,7 +70,7 @@
   function token() { return session.access && Date.now() < session.exp - 60e3 ? Promise.resolve(session.access) : renew().then(function () { return session.access; }); }
   function forget() {
     session = { access: null, exp: 0, refresh: null, email: "" };
-    try { localStorage.removeItem(RT_KEY); localStorage.removeItem(BKEY); } catch (e) {}
+    try { [RT_KEY, BKEY, PKEY].forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
   }
   function signOut() {
     var rt = session.refresh;
@@ -151,10 +151,10 @@
     });
   }
 
-  // ---- after sign-in: profile, saved binders, page data, then the app ----
+  // ---- after sign-in: profile, saved binders and picks, page data, then the app ----
   function boot() {
     busy("Loading your binder…");
-    api("GET", "/api/me").then(function (m) { me = m; return syncBinders(); }).then(loadView).catch(function (e) {
+    api("GET", "/api/me").then(function (m) { me = m; return syncSaved(); }).then(loadView).catch(function (e) {
       if (session.refresh) busy("Couldn't load your binder: " + e.message);
       else showLogin(/turned off/.test(e.message) ? "Your access has been turned off." : "");
     });
@@ -192,20 +192,28 @@
     });
   }
 
-  // ---- My Binders: the server copy wins at sign-in; every local save is sent back (debounced) ----
-  var pushTimer = null, realSet = Storage.prototype.setItem;
-  function syncBinders() {
-    return api("GET", "/api/binders").then(function (r) {
-      try { if (r.store) realSet.call(localStorage, BKEY, JSON.stringify(r.store)); else localStorage.removeItem(BKEY); } catch (e) {}
+  // ---- My Binders and Pokédex picks: the server copy wins at sign-in; every local save is sent back (debounced) ----
+  var SYNCED = {};
+  SYNCED[BKEY] = { path: "/api/binders", field: "store", timer: null };
+  SYNCED[PKEY] = { path: "/api/picks", field: "picks", timer: null };
+  var realSet = Storage.prototype.setItem;
+  function syncSaved() {
+    return Promise.all(Object.keys(SYNCED).map(function (k) {
+      var c = SYNCED[k];
+      return api("GET", c.path).then(function (r) {
+        try { if (r[c.field]) realSet.call(localStorage, k, JSON.stringify(r[c.field])); else localStorage.removeItem(k); } catch (e) {}
+      });
+    })).then(function () {
       Storage.prototype.setItem = function (k, v) {
         realSet.call(this, k, v);
-        if (k === BKEY && this === window.localStorage) { clearTimeout(pushTimer); pushTimer = setTimeout(function () { pushBinders(v); }, 1200); }
+        var c = SYNCED[k];
+        if (c && this === window.localStorage) { clearTimeout(c.timer); c.timer = setTimeout(function () { push(c, v); }, 1200); }
       };
     });
   }
-  function pushBinders(text) {
-    var store; try { store = JSON.parse(text); } catch (e) { return; }
-    api("PUT", "/api/binders", { store: store }).catch(function (e) { console.warn("binders not saved:", e.message); });
+  function push(c, text) {
+    var body = {}; try { body[c.field] = JSON.parse(text); } catch (e) { return; }
+    api("PUT", c.path, body).catch(function (e) { console.warn(c.path + " not saved:", e.message); });
   }
 
   // ---- Account tab ----

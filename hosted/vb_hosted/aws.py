@@ -114,6 +114,13 @@ class DynamoTable:
     def put_binders(self, sub: str, text: str, now: int) -> None:
         self.t.put_item(Item={**self._key(sub, "BINDERS"), "data": text, "updatedAt": now})
 
+    def get_picks(self, sub: str) -> Optional[str]:
+        item = self._get(sub, "PICKS")
+        return str(item["data"]) if item else None
+
+    def put_picks(self, sub: str, text: str, now: int) -> None:
+        self.t.put_item(Item={**self._key(sub, "PICKS"), "data": text, "updatedAt": now})
+
 
 class S3Objects:
     def __init__(self, bucket: str):

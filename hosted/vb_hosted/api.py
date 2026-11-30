@@ -11,6 +11,7 @@
     PATCH  /api/collection/entries/<row key>  {"condition"?, "qty"?}
     DELETE /api/collection/entries/<row key>
     GET    /api/binders  /  PUT /api/binders {"store"}   My Binders, saved per user
+    GET    /api/picks    /  PUT /api/picks {"picks"}     Pokédex picks ({dex number: entry key}), saved per user
     GET    /api/admin/users                          ADMIN only; each user's usage today vs. limits (UTC day)
     POST   /api/admin/users/<username>/disable|enable  ADMIN only
 
@@ -45,6 +46,9 @@ ENTRIES = "/api/collection/entries/"
 ADMIN_USER = re.compile(r"^/api/admin/users/([A-Za-z0-9@._+-]{1,128})/(disable|enable)$")
 JSON_LIMIT = 64_000
 BINDERS_LIMIT = 350_000
+PICKS_LIMIT = 120_000
+MAX_PICKS = 1100       # one per National Dex species
+DEX_NUMBER = re.compile(r"^[1-9][0-9]{0,3}$")
 
 
 class App:
@@ -108,6 +112,11 @@ class App:
             return {"store": json.loads(text) if text else None}
         if (m, path) == ("PUT", "/api/binders"):
             return self.save_binders(p, req.json(BINDERS_LIMIT))
+        if (m, path) == ("GET", "/api/picks"):
+            text = self.table.get_picks(p.sub)
+            return {"picks": json.loads(text) if text else None}
+        if (m, path) == ("PUT", "/api/picks"):
+            return self.save_picks(p, req.json(PICKS_LIMIT))
         if (m, path) == ("GET", "/api/admin/users"):
             auth.require_admin(p)
             return self.list_users(p)
@@ -153,6 +162,14 @@ class App:
         if not isinstance(store, dict) or not isinstance(store.get("binders", []), list):
             raise HttpError(400, "expected {\"store\": {\"binders\": [...]}}")
         self.table.put_binders(p.sub, json.dumps(store, separators=(",", ":")), int(self.clock()))
+        return {"saved": True}
+
+    def save_picks(self, p: auth.Principal, body: dict) -> dict:
+        picks = body.get("picks")   # "" means "no pick" (overrides a default from data/picks.json)
+        if not isinstance(picks, dict) or len(picks) > MAX_PICKS or not all(
+                DEX_NUMBER.match(str(k)) and isinstance(v, str) and len(v) <= 400 for k, v in picks.items()):
+            raise HttpError(400, "expected {\"picks\": {\"<dex number>\": \"<entry key>\"}}")
+        self.table.put_picks(p.sub, json.dumps(picks, separators=(",", ":")), int(self.clock()))
         return {"saved": True}
 
     # ---- collection changes: the local service on a temp copy of the user's CSV, saved back if nobody else wrote it ----

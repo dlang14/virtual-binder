@@ -54,6 +54,7 @@ class MemoryTable:
         self.counters: Dict[tuple, int] = {}
         self.builds: Dict[str, dict] = {}
         self.binders: Dict[str, str] = {}
+        self.picks: Dict[str, str] = {}
         self._lock = threading.Lock()
 
     def profile_disabled(self, sub: str) -> bool:
@@ -107,6 +108,12 @@ class MemoryTable:
 
     def put_binders(self, sub: str, text: str, now: int) -> None:
         self.binders[sub] = text
+
+    def get_picks(self, sub: str) -> Optional[str]:
+        return self.picks.get(sub)
+
+    def put_picks(self, sub: str, text: str, now: int) -> None:
+        self.picks[sub] = text
 
 
 class MemoryDirectory:
