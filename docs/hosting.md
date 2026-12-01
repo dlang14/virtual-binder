@@ -19,7 +19,7 @@ The browser signs in straight against Cognito with username and password (`USER_
 
 ### Limits
 
-- `USER`: 3 price refreshes a day (uploading a CSV counts as one) and 100 card adds, edits or removals a day. Counters reset at midnight UTC.
+- `USER`: 3 CSV uploads a day and 100 card adds, edits or removals a day. Counters reset at midnight UTC. **Refresh prices** is admin-only (`POST /api/refresh` answers 403); prices refresh nightly for everyone.
 - `ADMIN`: no limits.
 - Set different values with `REFRESH_DAILY_LIMIT`, `CHANGE_DAILY_LIMIT` and `FULL_MAX_JUSTTCG_REQUESTS` (JustTCG requests one refresh may spend, default 30) in the environment when you run `sst deploy`.
 - Each user's builds run one at a time, and each build caps its own price-API requests. To also cap builds across all users, set `BUILDER_RESERVED_CONCURRENCY` (for example `2`) when you run `sst deploy`. It's off by default because a new AWS account's Lambda quota (10) leaves no room to reserve any; ask AWS for a higher quota first.
@@ -46,6 +46,17 @@ After a **CSV upload** the builder keeps going past those caps until every image
 - The snapshot lands in `users/<sub>/history/<UTC date>.json`; a second build the same day replaces it.
 - JustTCG on the free plan: one full refresh costs about 1 request per 20 TCGplayer-priced cards (a 255-card collection is 13), so a nightly run is about 400 of the 1,000 monthly requests. The 100-a-day and 10-a-minute limits are shared by every account, so with several large collections the later ones may get "price pending" until the next night.
 - Change the time with `NIGHTLY_SCHEDULE="cron(0 9 * * ? *)"`, or leave the job out with `NIGHTLY_SCHEDULE=off`, when you run `sst deploy`.
+
+### JustTCG usage
+
+Every build writes what it spent (`build.py --usage-file`: requests, cards, and the `_metadata` quota JustTCG sent with its last answer). The builder files it under the user and trigger (`manual`, `nightly`, `upload`, `card-change`), so the key itself is never stored:
+
+- `shared/justtcg/quota.json`: the newest quota JustTCG reported (plan, per-minute limit, daily and monthly used / limit / remaining).
+- `shared/justtcg/runs/<YYYY-MM>.json`: one line per build that sent requests, with JustTCG's counters after it. One file per UTC month.
+
+The **Admin** tab reads those, so viewing it costs no JustTCG request. It shows today and this billing month against the plan, with resets (daily at 00:00 UTC, shown in Eastern; monthly on the JustTCG billing date), and a table per user: today, this month, by trigger, and the last run, plus all users together and the nightly job. **Check now** makes one light call (`GET /v1/games`) for a fresh quota, at most once a minute, logged as `check`.
+
+Reconciling: JustTCG's monthly counter after each logged run should grow by that run's requests; any extra is shown as usage from outside the app (another script using the same key, for example). A drop in the counter marks a new billing period. "Today" compares JustTCG's daily count with what the app logged before that report.
 
 ## One-time setup
 

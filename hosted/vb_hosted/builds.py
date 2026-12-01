@@ -19,10 +19,13 @@ class Builds:
     def __init__(self, table, invoker, clock: Callable[[], float] = time.time):
         self.table, self.invoker, self.clock = table, invoker, clock
 
-    def request(self, sub: str, mode: str) -> dict:
+    def request(self, sub: str, mode: str, trigger: str = "") -> dict:
+        """trigger (manual / nightly / upload) labels a full build's JustTCG requests in the usage log."""
         if mode not in MODES:
             raise ValueError(mode)
         now = int(self.clock())
+        if trigger and mode == "full":
+            self.table.build_set_trigger(sub, trigger)
         if self.table.build_try_start(sub, mode, now, STALE_AFTER):
             try:
                 self.invoker.invoke({"sub": sub, "mode": mode})

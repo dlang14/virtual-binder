@@ -76,3 +76,11 @@ img { max-width: 100%; }
   .vb-user { flex-wrap: wrap; }
   .vb-user button { width: 100%; }
 }
+.vb-meter { margin: 8px 0; }
+.vb-bar { height: 6px; border-radius: 3px; background: rgba(var(--fg-rgb), .1); overflow: hidden; margin-top: 4px; }
+.vb-bar span { display: block; height: 100%; background: var(--ink-2); }
+.vb-scroll { overflow-x: auto; }
+.vb-table { border-collapse: collapse; font-size: 13px; width: 100%; }
+.vb-table th, .vb-table td { padding: 4px 8px; border-bottom: 1px solid rgba(var(--fg-rgb), .1); text-align: left; white-space: nowrap; }
+.vb-table .r { text-align: right; font-variant-numeric: tabular-nums; }
+.vb-table .vb-total td { font-weight: 600; }

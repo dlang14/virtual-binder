@@ -11,6 +11,7 @@ registry, which hold no user data. API keys come from Secrets Manager and only e
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ from typing import Callable, Dict, List, Optional
 from . import SCRIPTS, keys
 from .builds import STALE_AFTER
 from .settings import Settings
+from .usage import Usage
 
 PENDING = re.compile(r"(\d+) row\(s\) wait on a price")
 SNAPSHOT = re.compile(r"^\d{4}-\d{2}-\d{2}\.json$")
@@ -144,9 +146,15 @@ class Builder:
         if found_before:
             with open(images, "wb") as f:
                 f.write(found_before.data)
+        usage_file = os.path.join(self.root, "justtcg-usage.json")
+        if os.path.exists(usage_file):
+            os.remove(usage_file)
+        flags += ["--usage-file", usage_file]
+        trigger = {"change": "card-change", "images": "image-fill"}.get(mode) or self.table.build_status(sub).get("trigger") or "manual"
         p = self.run([sys.executable, os.path.join(self.root, "scripts", "build.py"), csv_path, *flags], cwd=self.root,
                      env=self._env(), capture_output=True, text=True, timeout=840 if mode != "images" else IMAGE_CHUNK + IMAGE_MARGIN - 30)
         out = (p.stdout or "") + (p.stderr or "")
+        self._log_usage(sub, trigger, usage_file)
         summary = IMAGE_SUMMARY.search(out)
         if summary:
             print(summary.group(0), flush=True)   # counts only; no card names
@@ -167,6 +175,17 @@ class Builder:
         found, counts = PENDING.search(out), COUNTS.search(out)
         return {"ok": True, "message": "", "pending": int(found.group(1)) if found else 0, "mode": mode,
                 "images": {k: int(v) for k, v in counts.groupdict().items()} if counts else None}
+
+    def _log_usage(self, sub: str, trigger: str, path: str) -> None:
+        """Attribute this build's JustTCG requests to the user; a logging failure never fails the build."""
+        try:
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    u = json.load(f)
+                Usage(self.objects, self.clock).record(sub, trigger, int(u.get("requests") or 0), int(u.get("cards") or 0),
+                                                       u.get("quota") or {}, u.get("at"))
+        except Exception:
+            traceback.print_exc()
 
     def _prepare(self) -> None:
         """The repo layout build.py expects, with no user's files left from an earlier build in this container."""

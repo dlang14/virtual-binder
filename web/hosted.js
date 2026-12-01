@@ -290,17 +290,18 @@
       "It <b>replaces</b> your current collection, including cards you added on this site.</p>" +
       '<label class="vb-file"><input type="file" id="vbFile" accept=".csv,text/csv"><span>Choose CSV file</span></label>' +
       '<p class="vb-msg" id="vbUploadMsg" role="status"></p></div>' +
-      '<div class="vb-box"><h3>Refresh prices</h3><p>Fetch current prices for your whole collection and look for images for cards that have none yet. Uploads count too: <span id="vbLeft">' + esc(limitText(r)) + "</span>.</p>" +
-      '<button type="button" id="vbRefresh"' + (r.limit != null && r.remaining <= 0 ? " disabled" : "") + ">Refresh prices</button>" +
-      '<p class="vb-msg" id="vbRefreshMsg" role="status"></p></div>' +
+      (me.isAdmin ? '<div class="vb-box"><h3>Refresh prices</h3><p>Fetch current prices for your whole collection and look for images for cards that have none yet. Uploads count too: <span id="vbLeft">' + esc(limitText(r)) + "</span>.</p>" +
+        '<button type="button" id="vbRefresh"' + (r.limit != null && r.remaining <= 0 ? " disabled" : "") + ">Refresh prices</button>" +
+        '<p class="vb-msg" id="vbRefreshMsg" role="status"></p></div>'
+        : '<div class="vb-box"><h3>Prices</h3><p>Prices refresh every night at 3 AM Eastern. Uploads: <span id="vbLeft">' + esc(limitText(r)) + "</span>.</p></div>") +
       '<div class="vb-box"><button type="button" class="vb-quiet" id="vbSignOut">Sign out</button></div></section>';
     $("vbSignOut").addEventListener("click", signOut);
     api("GET", "/api/me").then(function (m) {   // counts may have changed in another tab or device
-      me.limits = m.limits; var l = m.limits.refresh, left = $("vbLeft"), btn = $("vbRefresh");
+      me.limits = m.limits; var l = m.limits.refresh, left = $("vbLeft"), btn = $("vbRefresh");   // no button for USER
       if (left) left.textContent = limitText(l);
       if (btn && l.limit != null && l.remaining <= 0) btn.disabled = true;
     }).catch(function () {});
-    $("vbRefresh").addEventListener("click", function () {
+    if ($("vbRefresh")) $("vbRefresh").addEventListener("click", function () {
       var b = this; b.disabled = true;
       api("POST", "/api/refresh", {}).then(function (out) { me.limits = out.limits; follow("vbRefreshMsg", "Refreshing prices"); $("vbLeft").textContent = limitText(out.limits.refresh); })
         .catch(function (e) { $("vbRefreshMsg").textContent = e.message; b.disabled = e.status === 429; });
@@ -343,10 +344,53 @@
         (l.limit == null ? l.used + " · Unlimited" : l.used + " / " + l.limit) + "</b></span>";
     }).join("") + "</span>";
   }
+  // JustTCG usage under the app's key: JustTCG's own counters (last reported) and the app's log per user.
+  var ET = { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" };
+  function etTime(sec) { return sec ? new Date(sec * 1000).toLocaleString("en-US", ET) : "—"; }
+  function nextUtcMidnight(sec) { var d = new Date(sec * 1000); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1) / 1000; }
+  function meter(label, q, note) {
+    if (!q || q.limit == null) return "";
+    var pct = Math.min(100, Math.round((q.used || 0) / q.limit * 100));
+    return '<div class="vb-meter"><div><b>' + label + "</b> " + esc(q.used) + " / " + esc(q.limit) + " used · " + esc(q.remaining) + " left" +
+      (note ? ' <span class="vb-meta">' + note + "</span>" : "") + '</div><div class="vb-bar"><span style="width:' + pct + '%"></span></div></div>';
+  }
+  function justtcgHtml(r) {
+    var q = r.quota, c = r.reconcile, T = ["nightly", "manual", "upload", "card-change", "check"];
+    var head = !q ? "<p>No JustTCG usage reported yet. It's recorded from the next refresh, or use Check now.</p>" :
+      "<p>Plan <b>" + esc(q.plan || "?") + "</b> · as of " + esc(etTime(q.at)) + (q.perMinute ? " · " + esc(q.perMinute) + " requests a minute" : "") + "</p>" +
+      meter("Today", q.daily, (q.daily.resetSince ? "reset since the last report · " : "") + "resets " + esc(etTime(nextUtcMidnight(r.now)))) +
+      meter("This billing month", q.monthly, "resets on your JustTCG billing date");
+    var rec = "";
+    if (c && c.jtMonth != null) rec += "Since " + esc(etTime(c.since)) + " the app logged " + esc(c.appMonth) + " requests; " +
+      (c.outsideMonth ? "<b>JustTCG counted " + esc(c.outsideMonth) + " more from outside the app</b>" : "JustTCG counted none from outside the app") + ".";
+    if (c && c.jtToday != null) rec += " Today: JustTCG " + esc(c.jtToday) + ", app " + esc(c.appToday) + (c.outsideToday ? " (" + esc(c.outsideToday) + " outside)" : "") + ".";
+    var rows = r.users.map(function (u) {
+      return "<tr><td>" + esc(u.name) + '</td><td class="r">' + u.today + '</td><td class="r">' + u.month + "</td>" +
+        T.map(function (t) { return '<td class="r">' + (u.byTrigger[t] || 0) + "</td>"; }).join("") +
+        "<td>" + (u.last ? esc(etTime(u.last.at)) + " · " + esc(u.last.trigger) + " · " + esc(u.last.requests) + " req, " + esc(u.last.cards) + " cards" : "—") + "</td></tr>";
+    }).join("");
+    var n = r.nightly;
+    return head + (rec ? '<p class="vb-sub">' + rec + "</p>" : "") +
+      '<div class="vb-scroll"><table class="vb-table"><thead><tr><th>User</th><th class="r">Today</th><th class="r">Month</th>' +
+      T.map(function (t) { return '<th class="r">' + esc(t) + "</th>"; }).join("") + "<th>Last run</th></tr></thead><tbody>" + rows +
+      '<tr class="vb-total"><td>All users</td><td class="r">' + r.app.today + '</td><td class="r">' + r.app.month + '</td><td colspan="' + T.length + '"></td><td></td></tr>' +
+      '<tr><td>Nightly job</td><td class="r">' + n.today + '</td><td class="r">' + n.month + '</td><td colspan="' + T.length + '"></td><td>' +
+      (n.last ? esc(etTime(n.last.at)) + " · " + esc(n.last.requests) + " req, " + esc(n.last.cards) + " cards" : "—") + "</td></tr>" +
+      "</tbody></table></div>" + '<p class="vb-sub">Requests in the app\'s UTC month (' + esc(r.month) + "); counts are JustTCG requests (one per up to 20 cards).</p>";
+  }
+  function justtcg(out) { $("vbJt").innerHTML = justtcgHtml(out); }
   function admin() {
     var v = $("adminView");
-    v.innerHTML = '<section class="vb-panel"><h2>Users</h2><p class="vb-sub">Revoking access turns the account off and signs it out everywhere. ' +
+    v.innerHTML = '<section class="vb-panel"><h2>JustTCG usage</h2><p class="vb-sub">Everyone\'s price requests share one JustTCG key. Viewing this costs no requests.</p>' +
+      '<div id="vbJt">Loading…</div><button type="button" class="vb-quiet" id="vbJtCheck">Check now (1 request)</button> <span class="vb-meta" id="vbJtMsg"></span></section>' +
+      '<section class="vb-panel"><h2>Users</h2><p class="vb-sub">Revoking access turns the account off and signs it out everywhere. ' +
       "Invite people with the AWS CLI (see docs/hosting.md). Usage is for today and resets at midnight UTC.</p><div id=\"vbUsers\" class=\"vb-users\">Loading…</div></section>";
+    api("GET", "/api/admin/justtcg").then(justtcg).catch(function (e) { $("vbJt").textContent = e.message; });
+    $("vbJtCheck").addEventListener("click", function () {
+      var b = this; b.disabled = true;
+      api("POST", "/api/admin/justtcg/check", {}).then(function (out) { justtcg(out); $("vbJtMsg").textContent = out.checked ? "Updated." : "Checked less than a minute ago."; })
+        .catch(function (e) { $("vbJtMsg").textContent = e.message; }).then(function () { b.disabled = false; });
+    });
     api("GET", "/api/admin/users").then(function (out) {
       $("vbUsers").innerHTML = out.users.length ? out.users.map(function (u) {
         var self = u.sub === out.me, status = u.status === "FORCE_CHANGE_PASSWORD" ? "invited, hasn't signed in" : u.status.toLowerCase().replace(/_/g, " ");

@@ -5,7 +5,7 @@
     GET    /api/build/status
     GET    /api/collection/view                      {"url"}: a short presigned link to this user's binder-data.js
     POST   /api/collection/upload  {"filename", "csv"}   replace the collection with a PriceCharting export (USER: counts as a refresh)
-    POST   /api/refresh                              re-price the collection (USER: daily limit)
+    POST   /api/refresh                              re-price the collection (ADMIN only; everyone gets the nightly refresh)
     GET    /api/catalog/search?q=&set=&number=&offset=
     POST   /api/collection/entries {"cardId", "condition", "qty", "notes", "printing"}
     PATCH  /api/collection/entries/<row key>  {"condition"?, "qty"?}
@@ -13,6 +13,8 @@
     GET    /api/binders  /  PUT /api/binders {"store"}   My Binders, saved per user
     GET    /api/picks    /  PUT /api/picks {"picks"}     Pokédex picks ({dex number: entry key}), saved per user
     GET    /api/admin/users                          ADMIN only; each user's usage today vs. limits (UTC day)
+    GET    /api/admin/justtcg                        ADMIN only; JustTCG quota (last reported) and requests per user
+    POST   /api/admin/justtcg/check                  ADMIN only; one light JustTCG call for a fresh quota (once a minute)
     POST   /api/admin/users/<username>/disable|enable  ADMIN only
 
 API Gateway's JWT authorizer guards every route but /api/health; the handler still checks the token use, the client and
@@ -37,10 +39,12 @@ from .limits import DailyLimits
 from .rest import HttpError, Request, error, respond
 from .settings import Settings
 from .storage import Conflict
+from .usage import Usage
 
 sys.path.insert(0, SCRIPTS)
 from manage import ServiceError  # noqa: E402
 import serve  # noqa: E402  (scripts/serve.py: make_service is the local server's own wiring)
+from pricing.net import request_json  # noqa: E402
 
 ENTRIES = "/api/collection/entries/"
 ADMIN_USER = re.compile(r"^/api/admin/users/([A-Za-z0-9@._+-]{1,128})/(disable|enable)$")
@@ -49,12 +53,16 @@ BINDERS_LIMIT = 350_000
 PICKS_LIMIT = 120_000
 MAX_PICKS = 1100       # one per National Dex species
 DEX_NUMBER = re.compile(r"^[1-9][0-9]{0,3}$")
+JUSTTCG_GAMES = "https://api.justtcg.com/v1/games"
+CHECK_EVERY = 60
 
 
 class App:
     def __init__(self, settings: Settings, table, objects, directory, invoker, clock: Callable[[], float] = time.time,
-                 catalog_cache: Optional[str] = None):
+                 catalog_cache: Optional[str] = None, secrets=None, request: Callable = request_json):
         self.s, self.table, self.objects, self.directory, self.clock = settings, table, objects, directory, clock
+        self.secrets, self.request = secrets, request
+        self.usage = Usage(objects, clock)
         self.builds = Builds(table, invoker, clock)
         self.limits = DailyLimits(table, {"refresh": settings.refresh_daily_limit, "change": settings.change_daily_limit}, clock)
         self.catalog_cache = catalog_cache or os.path.join(tempfile.gettempdir(), "vb-catalog")
@@ -86,9 +94,10 @@ class App:
         if (m, path) == ("POST", "/api/collection/upload"):
             return self.upload(p, req.json(self.s.upload_max_bytes * 2 + 10_000))
         if (m, path) == ("POST", "/api/refresh"):
+            auth.require_admin(p)   # everyone else gets the nightly refresh
             req.json(JSON_LIMIT)
             self.limits.consume(p, "refresh")
-            return {"build": self.builds.request(p.sub, "full"), "limits": self._limits(p)}
+            return {"build": self.builds.request(p.sub, "full", "manual"), "limits": self._limits(p)}
         if (m, path) == ("GET", "/api/catalog/search"):
             q = req.query
             try:
@@ -120,6 +129,13 @@ class App:
         if (m, path) == ("GET", "/api/admin/users"):
             auth.require_admin(p)
             return self.list_users(p)
+        if (m, path) == ("GET", "/api/admin/justtcg"):
+            auth.require_admin(p)
+            return self.usage.report(self.directory.list_users())
+        if (m, path) == ("POST", "/api/admin/justtcg/check"):
+            auth.require_admin(p)
+            req.json(JSON_LIMIT)
+            return self.check_justtcg(p)
         hit = ADMIN_USER.match(path)
         if hit and m == "POST":
             auth.require_admin(p)
@@ -160,7 +176,7 @@ class App:
             raise HttpError(409, "an upload is already in progress; try again in a moment") from None
         self.objects.put(keys.collection(p.sub), data, "text/csv; charset=utf-8")
         self.table.fill_start(p.sub, stamp, int(self.clock()))   # look for every missing image after the build
-        return {"rows": up.rows, "cards": up.cards, "sets": up.sets, "build": self.builds.request(p.sub, "full"),
+        return {"rows": up.rows, "cards": up.cards, "sets": up.sets, "build": self.builds.request(p.sub, "full", "upload"),
                 "limits": self._limits(p)}
 
     def save_binders(self, p: auth.Principal, body: dict) -> dict:
@@ -219,6 +235,21 @@ class App:
             u["usage"] = self._limits(who)
         return {"users": users, "me": p.sub, "day": self.limits.day()}
 
+    def check_justtcg(self, p: auth.Principal) -> dict:
+        """One light JustTCG call (GET /games) for a fresh quota; at most once a minute, logged as the admin's 'check'."""
+        snap = self.usage.quota()
+        if snap and self.clock() - snap["at"] < CHECK_EVERY:
+            return {"checked": False, **self.usage.report(self.directory.list_users())}
+        key = self.secrets.get(self.s.justtcg_secret_arn) if self.secrets else None
+        if not key:
+            raise HttpError(503, "no JustTCG key is set up")
+        res = self.request(JUSTTCG_GAMES, headers={"x-api-key": key}, tries=1, timeout=10)
+        meta = res.data.get("_metadata") if res.status == 200 and isinstance(res.data, dict) else None
+        if not meta:
+            raise HttpError(502, f"JustTCG didn't report usage (HTTP {res.status})")
+        self.usage.record(p.sub, "check", 1, 0, meta)
+        return {"checked": True, **self.usage.report(self.directory.list_users())}
+
     def set_access(self, p: auth.Principal, username: str, enabled: bool) -> dict:
         user = self.directory.get_user(username)
         if not user:
@@ -239,7 +270,8 @@ _app: Optional[App] = None
 def handler(event, context):
     global _app
     if _app is None:
-        from .aws import CognitoDirectory, DynamoTable, LambdaInvoker, S3Objects
+        from .aws import CognitoDirectory, DynamoTable, LambdaInvoker, S3Objects, SecretsManager
         s = Settings.from_env()
-        _app = App(s, DynamoTable(s.table_name), S3Objects(s.bucket_name), CognitoDirectory(s.user_pool_id), LambdaInvoker(s.builder_function))
+        _app = App(s, DynamoTable(s.table_name), S3Objects(s.bucket_name), CognitoDirectory(s.user_pool_id), LambdaInvoker(s.builder_function),
+                   secrets=SecretsManager())
     return _app.handle(event)

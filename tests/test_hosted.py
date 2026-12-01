@@ -263,9 +263,14 @@ class Api(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["refresh"]["used"], 1)
         self.finish_builds()
         job = self.table.fill_get("sub-user")["job"]
-        self.call("POST", "/api/refresh", {})
-        self.assertEqual(self.table.fill_get("sub-user")["job"], job)   # a refresh starts no new fill
-        self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["refresh"]["used"], 2)
+        self.assertEqual(self.call("POST", "/api/refresh", {})[0], 403)   # USER: nightly refresh only
+        self.assertEqual(self.table.fill_get("sub-user")["job"], job)
+        self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["refresh"]["used"], 1)
+        self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])}, sub="sub-admin", groups="[ADMIN]")
+        self.finish_builds("sub-admin")
+        job = self.table.fill_get("sub-admin")["job"]
+        self.assertEqual(self.call("POST", "/api/refresh", {}, sub="sub-admin", groups="[ADMIN]")[0], 200)
+        self.assertEqual(self.table.fill_get("sub-admin")["job"], job)   # a refresh starts no new fill
 
     def test_a_bad_upload_costs_nothing(self):
         status, out = self.call("POST", "/api/collection/upload", {"csv": "a,b\n1,2\n"})
@@ -274,19 +279,25 @@ class Api(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["refresh"]["used"], 0)
         self.assertEqual(self.objects.keys(""), [])
 
-    def test_a_user_gets_three_refreshes_an_admin_unlimited(self):
-        for _ in range(3):
-            self.assertEqual(self.call("POST", "/api/refresh", {})[0], 200)
+    def test_refresh_is_admin_only_and_unlimited_uploads_still_count_for_users(self):
         status, out = self.call("POST", "/api/refresh", {})
+        self.assertEqual((status, out["error"]), (403, "admins only"))
+        self.assertEqual(self.inv.calls, [])
+        for _ in range(3):
+            self.assertEqual(self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])})[0], 200)
+            self.finish_builds()
+            self.clock.t += 1   # one upload file per second
+        status, out = self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])})
         self.assertEqual(status, 429)
         self.assertIn("reset at midnight UTC", out["error"])
         for _ in range(6):
             self.assertEqual(self.call("POST", "/api/refresh", {}, sub="sub-admin", groups="[ADMIN]")[0], 200)
 
     def test_writes_must_be_json(self):
-        self.assertEqual(self.call("POST", "/api/refresh", raw="x=1", ctype="application/x-www-form-urlencoded")[0], 415)
-        self.assertEqual(self.call("POST", "/api/refresh", raw="{nope")[0], 400)
-        e = event("POST", "/api/refresh", raw=base64.b64encode(b"{}").decode())
+        admin = {"sub": "sub-admin", "groups": "[ADMIN]"}
+        self.assertEqual(self.call("POST", "/api/refresh", raw="x=1", ctype="application/x-www-form-urlencoded", **admin)[0], 415)
+        self.assertEqual(self.call("POST", "/api/refresh", raw="{nope", **admin)[0], 400)
+        e = event("POST", "/api/refresh", raw=base64.b64encode(b"{}").decode(), **admin)
         e["isBase64Encoded"] = True
         self.assertEqual(self.app.handle(e)["statusCode"], 200)
 
@@ -419,7 +430,8 @@ class Api(unittest.TestCase):
     def test_admin_list_counts_todays_refreshes_and_changes(self):
         self.assertEqual(self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])})[0], 200)   # a refresh
         self.finish_builds()
-        self.assertEqual(self.call("POST", "/api/refresh", {})[0], 200)
+        self.clock.t += 1
+        self.assertEqual(self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])})[0], 200)
         self.finish_builds()
         self.assertEqual(self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "LP", "qty": 1})[0], 200)
         usage, _ = self.admin_usage()

@@ -45,8 +45,8 @@ class Nightly(unittest.TestCase):
 
     def test_disabled_accounts_and_failures_are_skipped(self):
         self.table.set_disabled("u2", True, 0)
-        with mock.patch.object(self.builds, "request", side_effect=lambda sub, mode: (_ for _ in ()).throw(RuntimeError()) if sub == "u3"
-                               else Builds.request(self.builds, sub, mode)):
+        with mock.patch.object(self.builds, "request", side_effect=lambda sub, *a: (_ for _ in ()).throw(RuntimeError()) if sub == "u3"
+                               else Builds.request(self.builds, sub, *a)):
             out = self.run_once()
         self.assertEqual((out["started"], out["disabled"], out["failed"]), (1, 1, 1))
 

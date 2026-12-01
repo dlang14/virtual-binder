@@ -25,7 +25,7 @@ def run(objects, table, builds: Builds, log: Callable[[str], None] = print) -> D
             out["disabled"] += 1
             continue
         try:
-            s = builds.request(sub, "full")
+            s = builds.request(sub, "full", "nightly")
         except Exception as e:   # one account's failure doesn't stop the others
             out["failed"] += 1
             log(f"nightly: build for one account could not start ({type(e).__name__})")

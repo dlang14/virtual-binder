@@ -301,6 +301,8 @@ A search page would call `search()`, let the person pick a card, a condition and
 
 Every night at 08:00 UTC (3 AM EST, 4 AM EDT) a scheduled job runs **Refresh prices** for every account with a collection, so the per-card price history gets one point a day. Details: [docs/hosting.md, Nightly refresh](docs/hosting.md#nightly-refresh).
 
+**Refresh prices** is for admins only; everyone else gets the nightly refresh. The **Admin** tab shows JustTCG usage under the app's one key: JustTCG's own daily and monthly counters (as last reported), and every request the app made per user and per trigger. Details: [docs/hosting.md, JustTCG usage](docs/hosting.md#justtcg-usage).
+
 ## Tests
 
 ```bash

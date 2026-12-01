@@ -119,6 +119,7 @@ class JustTcgClient:
         self._request, self._pace, self._sleep = request, pace, sleep
         self._limiter = RateLimiter(per_minute, WINDOW, clock, sleep)
         self.requests_made = 0           # every request sent, including ones answered 429
+        self.cards_sent = 0              # (product, condition) pairs in those requests, once per batch
         self.quota: Dict[str, object] = {}   # last _metadata the API sent (plan, per-minute, daily and monthly counts)
         self._spent: Optional[str] = None    # why nothing more is sent, once the daily or monthly quota is gone
 
@@ -133,6 +134,7 @@ class JustTcgClient:
             if self.requests_made:
                 self._sleep(self._pace)
             res = self._send([{"tcgplayerId": str(p), "condition": c.value} for p, c in chunk])
+            self.cards_sent += len(chunk)
             if res.status != 200 or not isinstance(res.data, dict):
                 err = self._error(res)
                 for p in chunk:

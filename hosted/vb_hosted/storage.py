@@ -90,6 +90,10 @@ class MemoryTable:
             b.pop("againMode", None)
             return True
 
+    def build_set_trigger(self, sub: str, trigger: str) -> None:
+        with self._lock:
+            self.builds.setdefault(sub, {})["trigger"] = trigger
+
     def build_queue_again(self, sub: str, mode: str) -> None:
         with self._lock:
             b = self.builds.setdefault(sub, {})

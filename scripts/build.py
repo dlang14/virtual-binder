@@ -588,6 +588,8 @@ def parse_args():
     ap.add_argument("--price-new-only", action="store_true",
                     help="never refetch a price just because the cache entry is old: only cards with no cached price are requested "
                          "(what the add-card server uses, so adding a card doesn't refresh the whole collection)")
+    ap.add_argument("--usage-file", metavar="PATH",
+                    help="write this build's JustTCG requests, cards and last reported quota to PATH (JSON)")
     ap.add_argument("--max-justtcg-requests", type=int, default=30, metavar="N",
                     help="stop after N JustTCG requests in one build (default 30; the free tier allows 100 a day, 1,000 a month)")
     ap.add_argument("--max-pkmnprices-requests", type=int, default=100, metavar="N",
@@ -699,7 +701,16 @@ def price_rows(entries, pools, args):
 
     cov = price_entries(entries, service, tcgdex_id)
     service.save()
+    if args.usage_file:
+        write_usage(args.usage_file, provider)
     return cov
+
+def write_usage(path, provider):
+    """What this build spent on JustTCG, for the hosted usage log. Never holds the key."""
+    out = {"requests": provider.requests_made if provider else 0, "cards": provider.cards_sent if provider else 0,
+           "quota": dict(provider.quota) if provider else {}, "at": int(time.time())}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(out, f)
 
 def main():
     args = parse_args()
