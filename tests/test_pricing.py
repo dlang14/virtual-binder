@@ -422,14 +422,14 @@ class CollectionAdapter(unittest.TestCase):
                               JustTcgClient("k", request=fake, pace=0, sleep=lambda s: None) if key else None)
 
     def test_priced_rows_use_own_condition_and_per_card_price(self):
-        rows = [entry("Testmon", notes="LP", qty=2, total=9999, pc_id="1"), entry("Otherchu", qty=3, total=3000, pc_id="2")]
+        rows = [entry("Testmon", notes="LP", qty=2, total=299, pc_id="1"), entry("Otherchu", qty=3, total=900, pc_id="2")]
         cov = price_entries(rows, self.service(), lambda e: None)
         a, b = rows
         self.assertEqual((a["price"]["state"], a["price"]["cond"], a["unitCents"], a["valueCents"]), ("priced", "LP", 100, 200))
         self.assertEqual((b["price"]["state"], b["price"]["cond"], b["unitCents"], b["valueCents"]), ("priced", "NM", 200, 600))
-        self.assertEqual((a["pcUnitCents"], b["pcUnitCents"]), (5000, 1000))  # CSV total / qty kept for comparison
+        self.assertEqual((a["pcUnitCents"], b["pcUnitCents"]), (150, 300))  # CSV total / qty kept for comparison
         self.assertEqual((cov.priced, len(cov.missing), cov.skipped), (2, 0, 0))
-        self.assertEqual((cov.pc_value_cents, cov.value_cents, cov.priced_value_cents, cov.fallback_value_cents), (12999, 800, 800, 0))
+        self.assertEqual((cov.pc_value_cents, cov.value_cents, cov.priced_value_cents, cov.fallback_value_cents), (1199, 800, 800, 0))
 
     def test_missing_price_falls_back_to_labelled_pricecharting_per_card(self):
         rows = [entry("Nobodymon", qty=2, total=1000), entry("Testmon", variant="Jumbo")]
@@ -460,7 +460,7 @@ class CollectionAdapter(unittest.TestCase):
         self.assertEqual(len(cov.missing), 1)
 
     def test_unrecognized_note_is_flagged_in_the_report(self):
-        rows = [entry("Testmon", notes="from a trade")]
+        rows = [entry("Testmon", notes="from a trade", total=100)]
         cov = price_entries(rows, self.service(), lambda e: None)
         self.assertEqual(rows[0]["price"]["state"], "priced")
         self.assertTrue(any("assumed Near Mint" in f for f in cov.flags))
@@ -473,7 +473,7 @@ class CollectionAdapter(unittest.TestCase):
         self.assertEqual(cov.priced, 0)
 
     def test_report_lists_each_missing_card_with_its_reason(self):
-        rows = [entry("Testmon"), entry("Nobodymon", pc_id="9")]
+        rows = [entry("Testmon", total=100), entry("Nobodymon", pc_id="9")]
         text = price_entries(rows, self.service(), lambda e: None).format()
         self.assertIn("1/2 English rows priced", text)
         self.assertIn("Nobodymon #1 (Test Set) [NM]: no TCGplayer id", text)

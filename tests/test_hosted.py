@@ -1,0 +1,840 @@
+"""Tests for the hosted app's Lambdas (hosted/vb_hosted): auth and group guards, daily limits, CSV upload, builds,
+API routes, admin revoke and the page builder. In-memory storage only: no AWS, no network, fake cards and users.
+
+Run:  python3 -m unittest discover -s tests -v
+"""
+import base64
+import contextlib
+import csv
+import io
+import json
+import os
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+import urllib.parse
+from types import SimpleNamespace
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "hosted"))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+
+from vb_hosted import auth, csvupload, keys  # noqa: E402
+from vb_hosted.api import App  # noqa: E402
+from vb_hosted.builder import Builder  # noqa: E402
+from vb_hosted.builds import Builds  # noqa: E402
+from vb_hosted.limits import DailyLimits  # noqa: E402
+from vb_hosted.rest import HttpError  # noqa: E402
+from vb_hosted.settings import Settings  # noqa: E402
+from vb_hosted.storage import Conflict, MemoryDirectory, MemoryObjects, MemorySecrets, MemoryTable, RecordingInvoker  # noqa: E402
+from test_manage import PAGES, ROW  # noqa: E402
+from manage import COLUMNS, row_keys  # noqa: E402
+
+CLIENT = "client-1"
+DAY = 1_795_000_000   # a fixed UTC instant (2026-11-17)
+
+
+def claims(sub="sub-user", groups="[USER]", token_use="access", client=CLIENT):
+    c = {"sub": sub, "username": sub, "token_use": token_use, "client_id": client}
+    if groups is not None:
+        c["cognito:groups"] = groups
+    return c
+
+
+def event(method, path, body=None, query=None, raw=None, ctype="application/json", **who):
+    e = {"rawPath": path, "requestContext": {"http": {"method": method}, "authorizer": {"jwt": {"claims": claims(**who)}}},
+         "headers": {"content-type": ctype} if ctype else {}, "queryStringParameters": query or {}}
+    if body is not None or raw is not None:
+        e["body"] = raw if raw is not None else json.dumps(body)
+    return e
+
+
+def export_csv(rows):
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=COLUMNS, lineterminator="\n")
+    w.writeheader()
+    w.writerows(rows)
+    return buf.getvalue()
+
+
+class Clock:
+    def __init__(self, t=DAY):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+# ---- auth ----
+class Auth(unittest.TestCase):
+    def test_groups_in_every_shape_api_gateway_sends(self):
+        for raw in ("[ADMIN USER]", '["ADMIN","USER"]', "ADMIN,USER", ["ADMIN", "USER"], "[ADMIN, USER]"):
+            self.assertEqual(auth.parse_groups(raw), {"ADMIN", "USER"}, raw)
+        self.assertEqual(auth.parse_groups(None), frozenset())
+        self.assertEqual(auth.parse_groups("[]"), frozenset())
+
+    def test_a_user_access_token_for_our_client(self):
+        p = auth.principal(event("GET", "/api/me"), CLIENT)
+        self.assertEqual((p.sub, p.is_admin), ("sub-user", False))
+        self.assertTrue(auth.principal(event("GET", "/api/me", groups="[ADMIN]"), CLIENT).is_admin)
+
+    def test_refuses_missing_wrong_or_groupless_tokens(self):
+        cases = [(event("GET", "/x", sub=""), 401), (event("GET", "/x", token_use="id"), 401),
+                 (event("GET", "/x", client="other-client"), 401), (event("GET", "/x", groups=None), 403),
+                 (event("GET", "/x", groups="[FRIENDS]"), 403), ({"requestContext": {}}, 401)]
+        for e, status in cases:
+            with self.assertRaises(HttpError) as cm:
+                auth.principal(e, CLIENT)
+            self.assertEqual(cm.exception.status, status)
+
+    def test_require_admin(self):
+        auth.require_admin(auth.Principal("a", "a", frozenset({"ADMIN"})))
+        with self.assertRaises(HttpError) as cm:
+            auth.require_admin(auth.Principal("u", "u", frozenset({"USER"})))
+        self.assertEqual(cm.exception.status, 403)
+
+
+# ---- daily limits ----
+class Limits(unittest.TestCase):
+    USER = auth.Principal("u1", "u1", frozenset({"USER"}))
+    ADMIN = auth.Principal("a1", "a1", frozenset({"ADMIN"}))
+
+    def setUp(self):
+        self.clock = Clock()
+        self.limits = DailyLimits(MemoryTable(), {"refresh": 3, "change": 100}, self.clock)
+
+    def test_a_user_gets_three_refreshes_a_day(self):
+        for n in (1, 2, 3):
+            self.assertEqual(self.limits.consume(self.USER, "refresh").used, n)
+        with self.assertRaises(HttpError) as cm:
+            self.limits.consume(self.USER, "refresh")
+        self.assertEqual(cm.exception.status, 429)
+        self.assertIn("3 price refreshes", str(cm.exception))
+        self.assertEqual(self.limits.usage(self.USER)["refresh"].to_json(), {"used": 3, "limit": 3, "remaining": 0})
+
+    def test_the_count_resets_on_the_next_utc_day(self):
+        for _ in range(3):
+            self.limits.consume(self.USER, "refresh")
+        self.clock.t += 86400
+        self.assertEqual(self.limits.consume(self.USER, "refresh").used, 1)
+
+    def test_an_admin_has_no_limit_but_is_still_counted(self):
+        for _ in range(10):
+            self.limits.consume(self.ADMIN, "refresh")
+        self.assertEqual(self.limits.usage(self.ADMIN)["refresh"].to_json(), {"used": 10, "limit": None, "remaining": None})
+
+    def test_users_are_counted_separately(self):
+        other = auth.Principal("u2", "u2", frozenset({"USER"}))
+        for _ in range(3):
+            self.limits.consume(self.USER, "refresh")
+        self.assertEqual(self.limits.consume(other, "refresh").used, 1)
+
+    def test_check_does_not_count(self):
+        self.limits.check(self.USER, "change")
+        self.assertEqual(self.limits.usage(self.USER)["change"].used, 0)
+
+
+# ---- CSV upload ----
+class Upload(unittest.TestCase):
+    def test_a_pricecharting_export_is_kept_exactly_as_uploaded(self):
+        graded = dict(ROW, id="1002", **{"grading-company": "PSA", "condition-string": "9", "notes": ""})
+        text = export_csv([ROW, graded])
+        up = csvupload.parse("\ufeff" + text, 1_000_000, 100)
+        self.assertEqual(up.text, text)   # BOM dropped, nothing else touched
+        self.assertEqual((up.rows, up.cards, up.sets), (2, 6, 1))
+
+    def test_the_real_sample_file_parses(self):
+        with open(os.path.join(ROOT, "data", "sample-collection.csv"), encoding="utf-8") as f:
+            self.assertGreater(csvupload.parse(f.read(), 1_000_000, 5000).rows, 0)
+
+    def test_a_header_only_export_is_an_empty_collection(self):
+        self.assertEqual(csvupload.parse(",".join(COLUMNS) + "\n", 1000, 10).rows, 0)
+
+    def test_refuses_what_the_build_would_choke_on(self):
+        bad_price = export_csv([dict(ROW, **{"price-in-pennies": "$9.00"})])
+        cases = [("", 400, "empty"), ("name,set\nPikachu,Base\n", 400, "missing columns"), (bad_price, 400, "row 2"),
+                 (export_csv([ROW] * 3), 413, "more than 2 rows"), ("x" * 50 + "\n", 413, "larger than"),
+                 (export_csv([dict(ROW, id="")]), 400, "no id")]
+        for text, status, msg in cases:
+            with self.assertRaises(HttpError, msg=msg) as cm:
+                csvupload.parse(text, 40 if status == 413 and "larger" in msg else 1_000_000, 2)
+            self.assertEqual(cm.exception.status, status, msg)
+            self.assertIn(msg.split()[0], str(cm.exception), msg)
+
+    def test_blank_lines_are_skipped(self):
+        text = export_csv([ROW]) + ",,,,,,,,,,,,,,,\n"
+        self.assertEqual(csvupload.parse(text, 1_000_000, 10).rows, 1)
+
+
+# ---- builds: one at a time per user, changes fold into one more ----
+class BuildQueue(unittest.TestCase):
+    def setUp(self):
+        self.table, self.inv, self.clock = MemoryTable(), RecordingInvoker(), Clock()
+        self.builds = Builds(self.table, self.inv, self.clock)
+
+    def test_first_request_starts_a_build_the_rest_queue_one_more(self):
+        self.assertEqual(self.builds.request("u1", "change")["state"], "running")
+        self.builds.request("u1", "change")
+        self.builds.request("u1", "change")
+        self.assertEqual(self.inv.calls, [{"sub": "u1", "mode": "change"}])
+        self.assertEqual(self.table.build_finish("u1", {"ok": True}, 1), "change")   # one more build
+        self.assertIsNone(self.table.build_finish("u1", {"ok": True}, 2))
+        self.assertEqual(self.builds.status("u1")["state"], "idle")
+        self.assertEqual(self.builds.status("u1")["builds"], 2)
+
+    def test_a_queued_full_build_wins(self):
+        self.builds.request("u1", "change")
+        self.builds.request("u1", "full")
+        self.builds.request("u1", "change")
+        self.assertEqual(self.table.build_finish("u1", {"ok": True}, 1), "full")
+
+    def test_a_build_that_could_not_start_does_not_stay_running(self):
+        def boom(payload):
+            raise RuntimeError("lambda down")
+        builds = Builds(self.table, RecordingInvoker(boom), self.clock)
+        with self.assertRaises(HttpError) as cm:
+            builds.request("u1", "full")
+        self.assertEqual(cm.exception.status, 503)
+        self.assertEqual(builds.status("u1")["state"], "idle")
+
+    def test_a_stuck_build_is_restarted(self):
+        self.builds.request("u1", "change")
+        self.clock.t += 21 * 60
+        self.builds.request("u1", "full")
+        self.assertEqual(len(self.inv.calls), 2)
+
+
+# ---- the API ----
+class Api(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        cache = os.path.join(self.tmp.name, "catalog")
+        os.makedirs(cache)
+        for name, data in PAGES.items():
+            with open(os.path.join(cache, name), "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        self.clock = Clock()
+        self.table, self.objects, self.inv = MemoryTable(), MemoryObjects(self.clock), RecordingInvoker()
+        self.directory = MemoryDirectory([
+            {"username": "sub-admin", "sub": "sub-admin", "email": "admin@example.test", "status": "CONFIRMED", "enabled": True, "groups": ["ADMIN"]},
+            {"username": "sub-user", "sub": "sub-user", "email": "friend@example.test", "status": "FORCE_CHANGE_PASSWORD", "enabled": True, "groups": ["USER"]},
+        ])
+        self.app = App(Settings(client_id=CLIENT, refresh_daily_limit=3, change_daily_limit=2), self.table, self.objects,
+                       self.directory, self.inv, self.clock, catalog_cache=cache)
+
+    def call(self, *a, **kw):
+        r = self.app.handle(event(*a, **kw))
+        return r["statusCode"], json.loads(r["body"])
+
+    def finish_builds(self, sub="sub-user"):
+        while self.table.build_finish(sub, {"ok": True}, 0):
+            pass
+
+    def test_health_needs_no_sign_in_everything_else_does(self):
+        self.assertEqual(self.app.handle({"rawPath": "/api/health", "requestContext": {"http": {"method": "GET"}}})["statusCode"], 200)
+        self.assertEqual(self.app.handle({"rawPath": "/api/me", "requestContext": {"http": {"method": "GET"}}})["statusCode"], 401)
+        self.assertEqual(self.call("GET", "/api/nope")[0], 404)
+
+    def test_me_shows_groups_and_limits(self):
+        status, me = self.call("GET", "/api/me")
+        self.assertEqual(status, 200)
+        self.assertEqual((me["isAdmin"], me["hasCollection"]), (False, False))
+        self.assertEqual(me["limits"]["refresh"], {"used": 0, "limit": 3, "remaining": 3})
+        _, admin = self.call("GET", "/api/me", sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual((admin["isAdmin"], admin["limits"]["refresh"]["limit"]), (True, None))
+
+    def test_upload_replaces_the_collection_keeps_the_raw_file_and_starts_a_full_build(self):
+        text = export_csv([ROW])
+        status, out = self.call("POST", "/api/collection/upload", {"filename": "export.csv", "csv": text})
+        self.assertEqual(status, 200, out)
+        self.assertEqual((out["rows"], out["cards"], out["build"]["state"]), (1, 3, "running"))
+        self.assertEqual(self.objects.get(keys.collection("sub-user")).data.decode(), text)
+        self.assertEqual(len(self.objects.keys("uploads/sub-user/")), 1)
+        self.assertEqual(self.inv.calls, [{"sub": "sub-user", "mode": "full"}])
+        self.assertEqual(out["limits"]["refresh"]["used"], 1)
+
+    def test_an_upload_starts_an_image_fill_that_costs_no_extra_refresh(self):
+        self.call("POST", "/api/collection/upload", {"filename": "export.csv", "csv": export_csv([ROW])})
+        status, out = self.call("GET", "/api/build/status")
+        self.assertEqual((status, out["images"]["state"]), (200, "running"))
+        self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["refresh"]["used"], 1)
+        self.finish_builds()
+        job = self.table.fill_get("sub-user")["job"]
+        self.assertEqual(self.call("POST", "/api/refresh", {})[0], 403)   # USER: nightly refresh only
+        self.assertEqual(self.table.fill_get("sub-user")["job"], job)
+        self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["refresh"]["used"], 1)
+        self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])}, sub="sub-admin", groups="[ADMIN]")
+        self.finish_builds("sub-admin")
+        job = self.table.fill_get("sub-admin")["job"]
+        self.assertEqual(self.call("POST", "/api/refresh", {}, sub="sub-admin", groups="[ADMIN]")[0], 200)
+        self.assertEqual(self.table.fill_get("sub-admin")["job"], job)   # a refresh starts no new fill
+
+    def test_a_bad_upload_costs_nothing(self):
+        status, out = self.call("POST", "/api/collection/upload", {"csv": "a,b\n1,2\n"})
+        self.assertEqual(status, 400)
+        self.assertIn("PriceCharting", out["error"])
+        self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["refresh"]["used"], 0)
+        self.assertEqual(self.objects.keys(""), [])
+
+    def test_refresh_is_admin_only_and_unlimited_uploads_still_count_for_users(self):
+        status, out = self.call("POST", "/api/refresh", {})
+        self.assertEqual((status, out["error"]), (403, "admins only"))
+        self.assertEqual(self.inv.calls, [])
+        for _ in range(3):
+            self.assertEqual(self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])})[0], 200)
+            self.finish_builds()
+            self.clock.t += 1   # one upload file per second
+        status, out = self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])})
+        self.assertEqual(status, 429)
+        self.assertIn("reset at midnight UTC", out["error"])
+        for _ in range(6):
+            self.assertEqual(self.call("POST", "/api/refresh", {}, sub="sub-admin", groups="[ADMIN]")[0], 200)
+
+    def test_writes_must_be_json(self):
+        admin = {"sub": "sub-admin", "groups": "[ADMIN]"}
+        self.assertEqual(self.call("POST", "/api/refresh", raw="x=1", ctype="application/x-www-form-urlencoded", **admin)[0], 415)
+        self.assertEqual(self.call("POST", "/api/refresh", raw="{nope", **admin)[0], 400)
+        e = event("POST", "/api/refresh", raw=base64.b64encode(b"{}").decode(), **admin)
+        e["isBase64Encoded"] = True
+        self.assertEqual(self.app.handle(e)["statusCode"], 200)
+
+    def test_view_builds_a_new_accounts_empty_page_then_links_to_it(self):
+        status, out = self.call("GET", "/api/collection/view")
+        self.assertEqual((status, out["url"], out["build"]["state"]), (200, None, "running"))
+        self.assertEqual(self.inv.calls, [{"sub": "sub-user", "mode": "change"}])
+        self.call("GET", "/api/collection/view")
+        self.assertEqual(len(self.inv.calls), 1)   # no second build while one runs
+        self.objects.put(keys.view("sub-user"), b"window.BINDER_DATA={};", "text/javascript")
+        self.assertTrue(self.call("GET", "/api/collection/view")[1]["url"].startswith("memory://users/sub-user/binder-data.js"))
+
+    def test_search_add_edit_remove_through_the_local_service(self):
+        status, found = self.call("GET", "/api/catalog/search", query={"q": "Testmon", "set": "Test Set"})
+        self.assertEqual((status, [c["id"] for c in found["results"]]), (200, ["ts-1", "ts-2"]))
+        status, added = self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "LP", "qty": 2})
+        self.assertEqual(status, 200, added)
+        rows = list(csv.DictReader(io.StringIO(self.objects.get(keys.collection("sub-user")).data.decode())))
+        self.assertEqual([(r["product-name"], r["quantity"], r["notes"]) for r in rows], [("Testmon #1", "2", "LP")])
+        self.assertIn("9", self.objects.get(keys.SHARED_IDS).data.decode())   # the TCGplayer id, shared for everyone's builds
+        self.assertEqual(self.inv.calls[-1], {"sub": "sub-user", "mode": "change"})
+        self.finish_builds()
+        key = urllib.parse.quote(row_keys(rows)[0], safe="")
+        status, _ = self.call("PATCH", "/api/collection/entries/" + key, {"qty": 3})
+        self.assertEqual(status, 200)
+        status, out = self.call("DELETE", "/api/collection/entries/" + key, ctype=None)
+        self.assertEqual(status, 429)   # change limit is 2 in this test
+        self.assertIn("2 collection changes", out["error"])
+        status, _ = self.call("DELETE", "/api/collection/entries/" + key, ctype=None, sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual(status, 404)   # the admin has no such row: users never see each other's collection
+
+    def test_a_refused_change_is_not_counted(self):
+        status, _ = self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "XX", "qty": 1})
+        self.assertEqual(status, 400)
+        self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["change"]["used"], 0)
+
+    def test_two_tabs_changing_at_once_do_not_lose_a_row(self):
+        self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "NM", "qty": 1})
+        real = self.app._service
+
+        def racing(*a, **kw):   # another tab saves while this request is working
+            self.objects.put(keys.collection("sub-user"), self.objects.get(keys.collection("sub-user")).data + b"", "text/csv")
+            return real(*a, **kw)
+        self.app._service = racing
+        status, out = self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "LP", "qty": 1}, sub="sub-user")
+        self.assertEqual(status, 200, out)   # same bytes: same etag, so no conflict
+        self.objects.put(keys.collection("sub-user"), b"id\n", "text/csv")
+
+        def racing2(*a, **kw):
+            self.objects.put(keys.collection("sub-user"), b"id,other\n", "text/csv")
+            return real(*a, **kw)
+        self.app._service = racing2
+        status, out = self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "LP", "qty": 1}, sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual(status, 200)   # the admin's own file, untouched by the race on the user's file
+        self.objects.put(keys.collection("sub-admin"), b"x", "text/csv")
+        self.app._service = lambda *a, **kw: (self.objects.put(keys.collection("sub-admin"), b"y", "text/csv"), real(*a, **kw))[1]
+        status, out = self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "LP", "qty": 1}, sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual(status, 409)
+        self.assertEqual(self.objects.get(keys.collection("sub-admin")).data, b"y")
+
+    def test_binders_are_saved_per_user(self):
+        store = {"binders": [{"id": "b1", "name": "Eeveelutions", "slots": []}], "active": "b1"}
+        self.assertEqual(self.call("PUT", "/api/binders", {"store": store})[0], 200)
+        self.assertEqual(self.call("GET", "/api/binders")[1]["store"], store)
+        self.assertIsNone(self.call("GET", "/api/binders", sub="sub-admin", groups="[ADMIN]")[1]["store"])
+        self.assertEqual(self.call("PUT", "/api/binders", {"store": "nope"})[0], 400)
+
+    def test_pokedex_picks_are_saved_per_user(self):
+        self.assertEqual(self.call("GET", "/api/picks"), (200, {"picks": None}))
+        picks = {"1": "123|NM|", "25": "456|LP|holo", "150": ""}   # "" clears a default pick
+        self.assertEqual(self.call("PUT", "/api/picks", {"picks": picks}), (200, {"saved": True}))
+        self.assertEqual(self.call("GET", "/api/picks")[1]["picks"], picks)
+        self.assertIsNone(self.call("GET", "/api/picks", sub="sub-admin", groups="[ADMIN]")[1]["picks"])
+        self.assertEqual(self.call("PUT", "/api/picks", {"picks": {}})[0], 200)
+        self.assertEqual(self.call("GET", "/api/picks")[1]["picks"], {})
+
+    def test_bad_pokedex_picks_are_refused(self):
+        for bad in ("nope", ["1"], {"bulbasaur": "1"}, {"0": "1"}, {"1": 5}, {"1": "x" * 401},
+                    {str(i): "k" for i in range(1, 1102)}):
+            status, out = self.call("PUT", "/api/picks", {"picks": bad})
+            self.assertEqual(status, 400, bad if not isinstance(bad, dict) or len(bad) < 5 else "too many")
+        self.assertEqual(self.call("GET", "/api/picks")[1]["picks"], None)
+        self.assertEqual(self.call("PUT", "/api/picks", {"picks": {"1": "a"}}, sub="sub-none", groups="[]")[0], 403)
+
+    def test_me_for_a_new_user_with_no_collection(self):
+        status, me = self.call("GET", "/api/me")
+        self.assertEqual((status, me["hasCollection"], me["build"]["state"]), (200, False, "idle"))
+
+    def test_me_still_answers_when_the_collection_lookup_fails(self):
+        def denied(key):   # what S3 says for a missing key when the role can't list the bucket
+            raise RuntimeError("AccessDenied: not authorized to perform s3:ListBucket")
+        self.objects.exists = denied
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            status, me = self.call("GET", "/api/me")
+        self.assertEqual(status, 200, me)
+        self.assertIsNone(me["hasCollection"])
+        self.assertEqual((me["groups"], me["limits"]["refresh"]["limit"]), (["USER"], 3))
+        self.assertIn("AccessDenied", err.getvalue())   # logged, not hidden
+
+    def test_a_new_user_can_add_a_card_to_an_empty_collection(self):
+        self.assertIsNone(self.objects.get(keys.collection("sub-user")))
+        status, out = self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "NM", "qty": 1})
+        self.assertEqual(status, 200, out)
+        rows = list(csv.DictReader(io.StringIO(self.objects.get(keys.collection("sub-user")).data.decode())))
+        self.assertEqual([(r["product-name"], r["quantity"]) for r in rows], [("Testmon #1", "1")])
+        self.assertEqual(self.inv.calls, [{"sub": "sub-user", "mode": "change"}])
+        self.assertTrue(self.call("GET", "/api/me")[1]["hasCollection"])
+
+    def test_admin_routes_are_admin_only(self):
+        for method, path in (("GET", "/api/admin/users"), ("POST", "/api/admin/users/sub-admin/disable")):
+            status, out = self.call(method, path, {} if method == "POST" else None)
+            self.assertEqual((status, out["error"]), (403, "admins only"), path)
+        self.assertTrue(self.directory.users["sub-admin"]["enabled"])
+        status, out = self.call("GET", "/api/admin/users", sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual(status, 200)
+        self.assertEqual([u["email"] for u in out["users"]], ["admin@example.test", "friend@example.test"])
+        self.assertEqual(out["me"], "sub-admin")
+
+    def admin_usage(self):
+        status, out = self.call("GET", "/api/admin/users", sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual(status, 200, out)
+        return {u["sub"]: u["usage"] for u in out["users"]}, out
+
+    def test_admin_list_shows_a_new_users_usage_as_zero_of_the_limits(self):
+        usage, out = self.admin_usage()
+        self.assertEqual(usage["sub-user"], {"refresh": {"used": 0, "limit": 3, "remaining": 3},
+                                             "change": {"used": 0, "limit": 2, "remaining": 2}})
+        self.assertEqual(out["day"], time.strftime("%Y-%m-%d", time.gmtime(self.clock.t)))
+
+    def test_admin_list_counts_todays_refreshes_and_changes(self):
+        self.assertEqual(self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])})[0], 200)   # a refresh
+        self.finish_builds()
+        self.clock.t += 1
+        self.assertEqual(self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])})[0], 200)
+        self.finish_builds()
+        self.assertEqual(self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "LP", "qty": 1})[0], 200)
+        usage, _ = self.admin_usage()
+        self.assertEqual(usage["sub-user"], {"refresh": {"used": 2, "limit": 3, "remaining": 1},
+                                             "change": {"used": 1, "limit": 2, "remaining": 1}})
+        self.clock.t += 86400   # a new UTC day
+        usage, _ = self.admin_usage()
+        self.assertEqual(usage["sub-user"]["refresh"], {"used": 0, "limit": 3, "remaining": 3})
+
+    def test_admin_list_shows_admins_as_unlimited_but_still_counts_them(self):
+        for _ in range(5):
+            self.assertEqual(self.call("POST", "/api/refresh", {}, sub="sub-admin", groups="[ADMIN]")[0], 200)
+            self.finish_builds("sub-admin")
+        usage, _ = self.admin_usage()
+        self.assertEqual(usage["sub-admin"]["refresh"], {"used": 5, "limit": None, "remaining": None})
+        self.assertEqual(usage["sub-admin"]["change"], {"used": 0, "limit": None, "remaining": None})
+
+    def test_revoking_access_disables_signs_out_and_blocks_the_live_token(self):
+        self.assertEqual(self.call("GET", "/api/me")[0], 200)
+        status, out = self.call("POST", "/api/admin/users/sub-user/disable", {}, sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual((status, out["enabled"]), (200, False))
+        self.assertFalse(self.directory.users["sub-user"]["enabled"])
+        self.assertEqual(self.directory.signed_out, ["sub-user"])
+        status, out = self.call("GET", "/api/me")   # the user's access token is still unexpired
+        self.assertEqual((status, out["error"]), (403, "your access has been turned off"))
+        self.assertEqual(self.call("POST", "/api/admin/users/sub-user/enable", {}, sub="sub-admin", groups="[ADMIN]")[0], 200)
+        self.assertTrue(self.directory.users["sub-user"]["enabled"])
+        self.assertEqual(self.call("GET", "/api/me")[0], 200)
+
+    def test_an_admin_cannot_lock_themselves_out_or_touch_unknown_users(self):
+        self.assertEqual(self.call("POST", "/api/admin/users/sub-admin/disable", {}, sub="sub-admin", groups="[ADMIN]")[0], 400)
+        self.assertEqual(self.call("POST", "/api/admin/users/nobody/disable", {}, sub="sub-admin", groups="[ADMIN]")[0], 404)
+        self.assertEqual(self.call("POST", "/api/admin/users/..%2F/disable", {}, sub="sub-admin", groups="[ADMIN]")[0], 404)
+
+    def test_unexpected_errors_do_not_leak_details(self):
+        self.table.profile_disabled = lambda sub: 1 / 0
+        with contextlib.redirect_stderr(io.StringIO()):
+            status, out = self.call("GET", "/api/me")
+        self.assertEqual((status, out), (500, {"error": "unexpected error"}))
+
+
+# ---- the page builder ----
+class FakeBuild:
+    """Stands in for `python3 scripts/build.py`: writes what the real build writes, records how it was called."""
+
+    def __init__(self, root, code=0, out="12 rows in collection.csv\n", lefts=None, need=10):
+        self.root, self.code, self.out, self.calls = root, code, out, []
+        self.lefts, self.need = list(lefts or []), need   # image-less cards still unchecked after each build
+
+    def __call__(self, args, cwd, env, capture_output, text, timeout):
+        csv_path = args[2]
+        with open(csv_path, encoding="utf-8") as f:
+            rows = f.read()
+        images = os.path.join(self.root, "data", "cache", "images.json")
+        before = None
+        if os.path.exists(images):
+            with open(images, encoding="utf-8") as f:
+                before = f.read()
+        self.calls.append(SimpleNamespace(args=args, env=env, csv=rows, images=before,
+                                          history=sorted(os.listdir(os.path.join(self.root, "data", "history", "collection")))))
+        if self.code == 0:
+            with open(os.path.join(self.root, "binder-data.js"), "w", encoding="utf-8") as f:
+                f.write("window.BINDER_DATA = " + json.dumps({"rows": rows.count("\n")}) + ";")
+            if "--no-history" not in args:
+                with open(os.path.join(self.root, "data", "history", "collection", "2026-11-17.json"), "w") as f:
+                    f.write("{}")
+            cache = os.path.join(self.root, "data", "cache")
+            for name in ("dexset_en_base1.json", "pc_123.json", "completion_sets.json"):
+                with open(os.path.join(cache, name), "w") as f:
+                    f.write("[]")
+            if "0" != args[args.index("--fill-images") + 1]:
+                with open(images, "w") as f:
+                    f.write(json.dumps({"rows": {"found": rows.count("\n")}}))
+        out = self.out
+        if self.lefts and "--fill-images" in args and args[args.index("--fill-images") + 1] != "0":
+            left = self.lefts.pop(0)
+            out += (f"image fill: {self.need - left} found, 0 from cache, 0 not in any source, 0 skipped (checked recently), "
+                    f"0 failed, {left} left for next time (1 card-database and 1 PriceCharting lookups)\n")
+        return SimpleNamespace(returncode=self.code, stdout=out, stderr="")
+
+
+class PageBuilder(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "vb")
+        self.table, self.objects = MemoryTable(), MemoryObjects()
+        self.run = FakeBuild(self.root)
+        self.secrets = MemorySecrets({"arn:jt": "jt-secret", "arn:pp": "pp-secret"})
+        self.builder = Builder(Settings(justtcg_secret_arn="arn:jt", pkmnprices_secret_arn="arn:pp", full_max_justtcg=30),
+                               self.table, self.objects, self.secrets, root=self.root, run=self.run)
+
+    def start(self, sub, mode):
+        self.table.build_try_start(sub, mode, 0, 1200)
+        return self.builder.handle(sub, mode)
+
+    def test_a_full_build_of_an_uploaded_collection(self):
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+        [r] = self.start("u1", "full")
+        self.assertEqual((r["ok"], r["mode"]), (True, "full"))
+        call = self.run.calls[0]
+        self.assertNotIn("--no-pc-photos", call.args)
+        self.assertEqual(call.args[call.args.index("--fill-images") + 1], "60")
+        self.assertEqual(call.args[call.args.index("--max-pc-photos") + 1], "40")
+        self.assertEqual(call.args[call.args.index("--fill-seconds") + 1], "150")
+        self.assertEqual(call.args[call.args.index("--max-justtcg-requests") + 1], "30")
+        self.assertNotIn("--price-new-only", call.args)
+        self.assertIn(b"BINDER_DATA", self.objects.get(keys.view("u1")).data)
+        self.assertEqual(self.objects.keys(keys.history("u1")), ["users/u1/history/2026-11-17.json"])
+        self.assertEqual(self.table.build_status("u1")["state"], "idle")
+
+    def test_a_change_build_prices_only_new_cards_with_a_small_budget(self):
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+        self.start("u1", "change")
+        args = self.run.calls[0].args
+        self.assertIn("--price-new-only", args)
+        self.assertEqual(args[args.index("--max-justtcg-requests") + 1], "3")
+        self.assertIn("--no-pc-photos", args)
+        self.assertEqual(args[args.index("--fill-images") + 1], "0")   # images found earlier only
+
+    def test_found_images_are_kept_per_user_for_the_next_build(self):
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+        self.start("u1", "full")
+        saved = self.objects.get(keys.images("u1")).data
+        self.start("u2", "full")
+        self.start("u1", "change")
+        self.assertIsNone(self.run.calls[1].images)              # u2 never sees u1's file
+        self.assertEqual(self.run.calls[2].images, saved.decode())  # u1's next build starts from it
+        self.assertEqual(self.objects.get(keys.images("u1")).data, saved)
+        with tarfile.open(fileobj=io.BytesIO(self.objects.get(keys.SHARED_CACHE).data), mode="r:gz") as tar:
+            self.assertNotIn("images.json", tar.getnames())
+
+    def test_api_keys_go_only_into_the_build_environment(self):
+        self.start("u1", "change")
+        env = self.run.calls[0].env
+        self.assertEqual((env["JUSTTCG_API_KEY"], env["PKMNPRICES_API_KEY"]), ("jt-secret", "pp-secret"))
+        self.assertNotIn("jt-secret", json.dumps(self.table.builds) + repr(self.objects.items))
+
+    def test_no_key_set_yet_means_no_key_in_the_environment(self):
+        self.builder.secrets = MemorySecrets({})
+        os.environ["JUSTTCG_API_KEY"] = "stray"
+        self.addCleanup(os.environ.pop, "JUSTTCG_API_KEY", None)
+        self.start("u1", "change")
+        self.assertNotIn("JUSTTCG_API_KEY", self.run.calls[0].env)
+
+    def test_a_warm_container_never_shows_one_user_another_users_cards(self):
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+        self.objects.put(keys.history("u1") + "2026-11-01.json", b"{}", "application/json")
+        self.start("u1", "full")
+        self.start("u2", "change")   # u2 has no collection yet
+        second = self.run.calls[1]
+        self.assertNotIn("Otherchu", second.csv)
+        self.assertEqual(second.csv.splitlines(), [",".join(COLUMNS)])
+        self.assertIn("--no-history", second.args)
+        self.assertEqual(second.history, [])
+        self.assertEqual(self.objects.keys(keys.history("u2")), [])
+        self.assertNotIn(b"Otherchu", self.objects.get(keys.view("u2")).data)
+
+    def test_the_users_value_history_is_restored_for_the_value_tab(self):
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+        self.objects.put(keys.history("u1") + "2026-11-01.json", b"{}", "application/json")
+        self.objects.put(keys.history("u1") + "../../escape.json", b"{}", "application/json")
+        self.start("u1", "full")
+        self.assertEqual(self.run.calls[0].history, ["2026-11-01.json"])
+
+    def test_only_the_shared_cache_is_shared(self):
+        self.start("u1", "change")
+        with tarfile.open(fileobj=io.BytesIO(self.objects.get(keys.SHARED_CACHE).data), mode="r:gz") as tar:
+            self.assertEqual(tar.getnames(), ["dexset_en_base1.json"])
+        fresh = Builder(self.builder.s, self.table, self.objects, self.secrets, root=os.path.join(self.tmp.name, "vb2"), run=FakeBuild(os.path.join(self.tmp.name, "vb2")))
+        fresh.table.build_try_start("u2", "change", 0, 1200)
+        fresh.handle("u2", "change")
+        self.assertIn("dexset_en_base1.json", os.listdir(os.path.join(self.tmp.name, "vb2", "data", "cache")))
+
+    def test_a_failed_build_reports_its_last_line_and_keeps_the_old_page(self):
+        self.objects.put(keys.view("u1"), b"old page", "text/javascript")
+        self.builder.run = FakeBuild(self.root, code=1, out="12 rows\nTraceback...\nValueError: bad row\n")
+        [r] = self.start("u1", "full")
+        self.assertEqual((r["ok"], r["message"]), (False, "ValueError: bad row"))
+        self.assertEqual(self.objects.get(keys.view("u1")).data, b"old page")
+        self.assertEqual(self.table.build_status("u1")["ok"], False)
+
+    def test_pending_prices_are_reported(self):
+        self.builder.run = FakeBuild(self.root, out="pricing: 4 row(s) wait on a price\n")
+        self.assertEqual(self.start("u1", "change")[0]["pending"], 4)
+
+    def test_changes_queued_during_a_build_run_in_the_same_invocation(self):
+        self.table.build_try_start("u1", "change", 0, 1200)
+        self.table.build_queue_again("u1", "full")
+        results = self.builder.handle("u1", "change")
+        self.assertEqual([r["mode"] for r in results], ["change", "full"])
+
+    def test_a_crash_is_a_failed_build_not_a_stuck_one(self):
+        def crash(*a, **kw):
+            raise OSError("disk full")
+        self.builder.run = crash
+        with contextlib.redirect_stderr(io.StringIO()):
+            [r] = self.start("u1", "change")
+        self.assertFalse(r["ok"])
+        self.assertEqual(self.table.build_status("u1")["state"], "idle")
+
+    def test_refuses_a_malformed_user_id(self):
+        with self.assertRaises(ValueError):
+            self.builder.handle("../u1", "full")
+
+
+class ImageFillJob(unittest.TestCase):
+    """An upload's image fill: "images" builds under the build lock until every image-less card is checked."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "vb")
+        self.clock, self.table, self.objects = Clock(), MemoryTable(), MemoryObjects()
+        self.invoked, self.left = [], 1e9
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+
+    def builder(self, lefts, need=20):
+        self.run = FakeBuild(self.root, lefts=lefts, need=need)
+        return Builder(Settings(), self.table, self.objects, MemorySecrets({}), root=self.root, run=self.run, clock=self.clock,
+                       invoke_self=self.invoked.append)
+
+    def upload(self, b, job="job-1"):
+        self.table.fill_start("u1", job, int(self.clock()))
+        self.table.build_try_start("u1", "full", int(self.clock()), 1200)
+        return b.handle("u1", "full", lambda: self.left)
+
+    def modes(self):
+        return ["images" if "--skip-failed-for" in c.args else "change" if "--price-new-only" in c.args else "full" for c in self.run.calls]
+
+    def test_an_upload_keeps_looking_until_every_card_is_checked(self):
+        b = self.builder([16, 8, 0])
+        self.upload(b)
+        self.assertEqual(self.modes(), ["full", "images", "images"])
+        args = self.run.calls[1].args
+        self.assertEqual(args[args.index("--max-justtcg-requests") + 1], "0")   # no price requests
+        self.assertNotIn("--max-pc-photos", args)
+        f = self.table.fill_get("u1")
+        self.assertEqual((f["state"], f["need"], f["checked"], f["found"], f["chunks"]), ("done", 20, 20, 20, 2))
+        self.assertEqual(self.table.build_status("u1")["state"], "idle")
+        self.assertEqual(self.invoked, [])
+
+    def test_near_the_timeout_it_hands_over_to_a_new_invocation(self):
+        b = self.builder([16, 8, 0])
+        self.left = 100
+        self.upload(b)
+        self.assertEqual(self.modes(), ["full"])
+        self.assertEqual(self.invoked, [{"sub": "u1", "mode": ""}])
+        self.assertEqual(self.table.fill_get("u1")["rounds"], 2)
+        self.left = 1e9
+        b.handle("u1", "", lambda: self.left)    # the continuation
+        self.assertEqual(self.modes(), ["full", "images", "images"])
+        self.assertEqual(self.table.fill_get("u1")["state"], "done")
+
+    def test_stops_after_the_round_limit(self):
+        b = self.builder([8, 7, 6])
+        self.left = 100
+        self.upload(b)
+        for _ in range(5):
+            b.handle("u1", "", lambda: self.left)
+        f = self.table.fill_get("u1")
+        self.assertEqual((f["state"], f["reason"], f["rounds"]), ("stopped", "limit", 4))
+        self.assertEqual(len(self.invoked), 3)
+
+    def test_stops_when_a_build_makes_no_progress(self):
+        b = self.builder([8, 6, 6], need=10)
+        self.upload(b)
+        f = self.table.fill_get("u1")
+        self.assertEqual((f["state"], f["reason"], f["checked"]), ("stopped", "no progress", 4))
+        self.assertEqual(self.modes(), ["full", "images"])
+
+    def test_waits_while_another_invocation_holds_the_build_lock(self):
+        b = self.builder([8, 0])
+        self.table.fill_start("u1", "job-1", int(self.clock()))
+        self.table.build_try_start("u1", "change", int(self.clock()), 1200)   # someone else is building
+        self.assertEqual(b.handle("u1", "", lambda: self.left), [])
+        self.assertEqual(self.table.fill_get("u1")["state"], "running")
+
+    def test_a_card_change_during_the_fill_runs_first(self):
+        b = self.builder([16, 8, 0])
+        real = b.build_once
+
+        def once(sub, mode):
+            r = real(sub, mode)
+            if mode == "images" and "change" not in self.modes():
+                self.table.build_queue_again(sub, "change")
+            return r
+        b.build_once = once
+        self.upload(b)
+        self.assertEqual(self.modes(), ["full", "images", "change", "images"])
+        self.assertEqual(self.table.fill_get("u1")["state"], "done")
+
+    def test_refresh_without_an_upload_starts_no_fill(self):
+        b = self.builder([5])
+        self.table.build_try_start("u1", "full", int(self.clock()), 1200)
+        b.handle("u1", "full", lambda: self.left)
+        self.assertEqual(self.modes(), ["full"])
+        self.assertEqual(self.table.fill_get("u1"), {})
+
+    def test_a_failed_build_ends_the_fill(self):
+        self.run = FakeBuild(self.root, code=1, out="Traceback\n")
+        b = Builder(Settings(), self.table, self.objects, MemorySecrets({}), root=self.root, run=self.run, clock=self.clock)
+        self.upload(b)
+        self.assertEqual((self.table.fill_get("u1")["state"], len(self.run.calls)), ("stopped", 1))
+
+    def test_a_newer_upload_replaces_the_job(self):
+        self.table.fill_start("u1", "old", 0)
+        self.table.fill_start("u1", "new", 1)
+        self.assertFalse(self.table.fill_update("u1", "old", {"state": "done"}))
+        self.assertEqual(self.table.fill_get("u1")["state"], "running")
+
+    def test_status_shows_progress_and_a_stalled_fill(self):
+        builds = Builds(self.table, RecordingInvoker(), self.clock)
+        self.assertIsNone(builds.status("u1")["images"])
+        self.table.fill_start("u1", "job-1", int(self.clock()))
+        self.table.fill_update("u1", "job-1", {"need": 52, "checked": 30, "found": 21})
+        img = builds.status("u1")["images"]
+        self.assertEqual((img["state"], img["need"], img["checked"], img["found"]), ("running", 52, 30, 21))
+        self.clock.t += 21 * 60
+        self.assertEqual(builds.status("u1")["images"]["state"], "paused")
+
+    def test_a_refresh_waiting_behind_an_image_build_shows_as_queued(self):
+        builds = Builds(self.table, RecordingInvoker(), self.clock)
+        self.table.build_try_start("u1", "images", int(self.clock()), 1200)
+        self.assertEqual(builds.status("u1")["queued"], False)
+        builds.request("u1", "full")
+        s = builds.status("u1")
+        self.assertEqual((s["state"], s["mode"], s["queued"]), ("running", "images", True))
+
+
+class Storage(unittest.TestCase):
+    def test_conditional_puts(self):
+        o = MemoryObjects()
+        etag = o.put("k", b"1", "text/plain", if_absent=True)
+        with self.assertRaises(Conflict):
+            o.put("k", b"2", "text/plain", if_absent=True)
+        with self.assertRaises(Conflict):
+            o.put("k", b"2", "text/plain", if_match="stale")
+        o.put("k", b"2", "text/plain", if_match=etag)
+        self.assertEqual(o.get("k").data, b"2")
+
+    def test_settings_from_env(self):
+        s = Settings.from_env({"USER_POOL_CLIENT_ID": "c", "REFRESH_DAILY_LIMIT": "5", "CHANGE_DAILY_LIMIT": ""})
+        self.assertEqual((s.client_id, s.refresh_daily_limit, s.change_daily_limit), ("c", 5, 100))
+
+
+try:
+    import botocore.exceptions
+    from vb_hosted import aws
+except ImportError:   # boto3 isn't needed for anything else; `uv run` installs it (dev group)
+    aws = None
+
+
+@unittest.skipIf(aws is None, "boto3 not installed")
+class S3MissingKeys(unittest.TestCase):
+    def objects(self, error_code):
+        class Client:
+            def _fail(self, op):
+                raise botocore.exceptions.ClientError({"Error": {"Code": error_code, "Message": "x"}}, op)
+
+            def get_object(self, **kw):
+                self._fail("GetObject")
+
+            def head_object(self, **kw):
+                self._fail("HeadObject")
+        o = object.__new__(aws.S3Objects)
+        o.bucket, o.s3 = "bucket", Client()
+        return o
+
+    def test_a_missing_key_reads_as_nothing(self):
+        self.assertIsNone(self.objects("NoSuchKey").get("users/u/collection.csv"))
+        self.assertFalse(self.objects("404").exists("users/u/collection.csv"))
+        self.assertFalse(self.objects("NotFound").exists("users/u/collection.csv"))
+
+    def test_access_denied_is_not_mistaken_for_missing(self):
+        for code in ("AccessDenied", "403"):
+            with self.assertRaises(botocore.exceptions.ClientError):
+                self.objects(code).get("users/u/collection.csv")
+            with self.assertRaises(botocore.exceptions.ClientError):
+                self.objects(code).exists("users/u/collection.csv")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+@unittest.skipIf(aws is None, "boto3 not installed")
+class DynamoFill(unittest.TestCase):
+    def test_fill_update_only_touches_the_current_job(self):
+        calls = []
+
+        class Table:
+            def update_item(self, **kw):
+                calls.append(kw)
+                if kw["ExpressionAttributeValues"][":job"] != "job-1":
+                    raise botocore.exceptions.ClientError({"Error": {"Code": "ConditionalCheckFailedException", "Message": "x"}}, "UpdateItem")
+                return {}
+        t = object.__new__(aws.DynamoTable)
+        t.t = Table()
+        self.assertTrue(t.fill_update("u1", "job-1", {"state": "done", "checked": 52}))
+        self.assertFalse(t.fill_update("u1", "job-0", {"state": "done"}))
+        kw = calls[0]
+        self.assertEqual(kw["Key"], {"PK": "USER#u1", "SK": "FILL"})
+        self.assertEqual(kw["UpdateExpression"], "SET #state = :v0, #checked = :v1")
+        self.assertEqual(kw["ConditionExpression"], "#job = :job")
+        self.assertEqual(set(kw["ExpressionAttributeNames"]), {"#state", "#checked", "#job"})

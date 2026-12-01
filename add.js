@@ -22,7 +22,7 @@
     var busy = !build || build.state === "running", done = !busy && build.ok;
     return '<p class="add-note" role="status">' + changes + " change" + (changes > 1 ? "s" : "") + " saved to your collection file. " +
       (busy ? "Pricing them and updating your pages…" :
-        !done ? "Updating your pages failed (" + esc(build.message) + "); run <code>python3 scripts/build.py</code> to see why." :
+        !done ? "Updating your pages failed (" + esc(build.message) + "); " + (window.VB_HOSTED ? "try again in a minute." : "run <code>python3 scripts/build.py</code> to see why.") :
         "Your pages are up to date." + (build.pending ? " " + build.pending + " card" + (build.pending > 1 ? "s show" : " shows") +
           " “price pending”: the price service's limit or an outage stopped the lookup, and the next add or rebuild retries it." : "")) +
       (done ? ' <button type="button" class="link" id="reload">Reload to see it</button>' : "") + "</p>";

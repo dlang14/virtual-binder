@@ -32,9 +32,14 @@
     var list = (srcs || []).map(function (x) { return { u: opts.large ? x.img : (x.thumb || x.img), s: x.source }; });
     var fbArt = opts.art ? ' data-fb-art="' + esc(opts.art) + '"' : "";
     var fbHtml = opts.fbHtml ? ' data-fb-html="' + esc(opts.fbHtml) + '"' : "";
-    if (!list.length) return opts.art ? '<img class="art owned-art" src="' + esc(opts.art) + '" alt="">' : '<div class="noimg">' + (opts.fbHtml || "") + "</div>";
+    if (!list.length) return opts.art ? '<img class="art owned-art" src="' + esc(opts.art) + '" alt="">' : '<div class="noimg' + (opts.fbHtml ? " ph" : "") + '">' + (opts.fbHtml || "") + "</div>";
     return '<img' + (opts.lazy ? ' loading="lazy"' : "") + ' src="' + esc(list[0].u) + '" alt="' + esc(opts.alt || "") + '" data-srcs="' + esc(JSON.stringify(list)) + '" data-i="0"' + fbArt + fbHtml + ">" +
       '<span class="tag pcmark" title="Photo from PriceCharting (no card-database image)">PC photo</span>';
+  }
+  // Card-shaped stand-in while a card has no image: name, set and number. A later refresh looks for one.
+  function placeholder(name, set, number) {
+    return '<span class="ph-tag">No image yet</span><b>' + esc(name) + '</b><span class="ph-set">' + esc(String(set || "").replace(/^Pokemon /, "")) +
+      "</span>" + (number ? '<span class="ph-no">#' + esc(number) + "</span>" : "");
   }
   var firstSrc = function (srcs) { return srcs && srcs[0] ? srcs[0].source : null; };
   var pcCls = function (srcs) { return firstSrc(srcs) === "pc" ? " src-pc" : ""; };
@@ -50,7 +55,7 @@
     var art = im.getAttribute("data-fb-art");
     if (art) { im.className = "art owned-art"; im.src = art; return; }
     if (im.id === "zoomImg") { im.style.display = "none"; return; }
-    var d = document.createElement("div"); d.className = "noimg"; d.innerHTML = im.getAttribute("data-fb-html") || "Image unavailable"; im.replaceWith(d);
+    var d = document.createElement("div"); d.className = im.hasAttribute("data-fb-html") ? "noimg ph" : "noimg"; d.innerHTML = im.getAttribute("data-fb-html") || "Image unavailable"; im.replaceWith(d);
   }, true);
   function setZoomImg(srcs, art) {
     var z = $("zoomImg"), list = (srcs || []).map(function (x) { return { u: x.img, s: x.source }; });
@@ -134,14 +139,15 @@
   var WEAR = { NM: "Near Mint", LP: "Lightly Played", MP: "Moderately Played", HP: "Heavily Played", DMG: "Damaged" };
   // Chips for a card's rows: its wear when it isn't Near Mint, and a label when the price isn't a TCGplayer price.
   function priceChips(rows) {
-    var wear = {}, fb = 0, sk = 0, none = 0, pend = 0, out = [];
+    var wear = {}, fb = 0, sk = 0, none = 0, pend = 0, uv = [], out = [];
     rows.forEach(function (e) {
       var p = e.price || {};
       if (p.cond && p.cond !== "NM") wear[p.cond] = 1;
       if (p.pending) pend++;
-      if (p.state === "fallback") fb++; else if (p.state === "skipped") sk++; else if (p.state === "none" && !p.pending) none++;
+      if (p.unverified) uv.push(p.reason); else if (p.state === "fallback") fb++; else if (p.state === "skipped") sk++; else if (p.state === "none" && !p.pending) none++;
     });
     Object.keys(wear).forEach(function (w) { out.push(chip(esc(w), "wear", "Condition from your notes: " + WEAR[w])); });
+    if (uv.length) out.push(chip("unverified", "unverified", uv.join("\n") + ". Showing the PriceCharting price from your export."));
     if (fb) out.push(chip("PC price", "pcprice", "PriceCharting price, not adjusted for condition: no TCGplayer price for this exact condition and printing"));
     if (sk) out.push(chip("PC price", "pcprice", "PriceCharting price: non-English cards aren't priced from TCGplayer"));
     if (pend) out.push(chip("price pending", "pending", "No price yet: the price service couldn't answer (daily or monthly limit, or an outage). A later add or rebuild retries."));
@@ -162,11 +168,31 @@
     });
     return "<dt>Price</dt><dd>" + lines.join("<br>") + "</dd>";
   }
+  // Per-card price history from the daily snapshots (build.py card_series): sparkline plus change over 1, 7 and 30 days.
+  function priceHistory(rows) {
+    var PC = D.history && D.history.perCard, ck = rows[0] && rows[0].ck;
+    if (!PC || !ck) return "";
+    var vals = PC.cards[ck] || [], pts = [];
+    PC.dates.forEach(function (d, i) { if (vals[i] != null) pts.push({ t: Date.parse(d + "T00:00:00Z"), u: vals[i] }); });
+    if (pts.length < 2) return "<dt>History</dt><dd>Starts with this build; the nightly refresh adds a point each day.</dd>";
+    var last = pts[pts.length - 1], lo = Math.min.apply(null, pts.map(function (p) { return p.u; })), hi = Math.max.apply(null, pts.map(function (p) { return p.u; }));
+    var t0 = pts[0].t, span = last.t - t0 || 1, W = 160, Hh = 32;
+    var path = pts.map(function (p, i) { return (i ? "L" : "M") + ((p.t - t0) / span * W).toFixed(1) + "," + (hi === lo ? Hh / 2 : Hh - (p.u - lo) / (hi - lo) * Hh).toFixed(1); }).join("");
+    var chg = [1, 7, 30].map(function (n) {
+      var cut = last.t - n * 86400000, base = null;
+      pts.forEach(function (p) { if (p.t <= cut) base = p; });
+      if (!base) return "";
+      var d = last.u - base.u;
+      return '<span class="' + (d > 0 ? "up" : d < 0 ? "down" : "") + '">' + n + "d " + (d >= 0 ? "+" : "−") + money(Math.abs(d)) + (base.u ? " (" + (d >= 0 ? "+" : "−") + Math.abs(Math.round(d / base.u * 100)) + "%)" : "") + "</span>";
+    }).filter(Boolean).join(" · ");
+    return '<dt>History</dt><dd><svg class="spark" viewBox="-2 -2 ' + (W + 4) + " " + (Hh + 4) + '" width="' + (W + 4) + '" height="' + (Hh + 4) + '" role="img" aria-label="' + pts.length + ' daily prices"><path d="' + path + '"/></svg>' +
+      '<div class="spark-meta">' + money(lo) + "–" + money(hi) + " · " + pts.length + " daily prices" + (chg ? " · " + chg : "") + "</div></dd>";
+  }
   function pocketHTML(p) {
     var cap = capHTML({ name: p.name, variant: p.variant, price: money(p.unitCents), pc: true,
       chips: [gradeChip(p), priceChips(p.rows), p.qty > 1 ? chip("×" + p.qty, "qty") : ""],
       line2: "#" + p.number + (p.qty > 1 ? " · " + money(p.valueCents) + " total" : "") });
-    var img = imgTag(p.images, { lazy: true, alt: p.name, fbHtml: "<b>" + esc(p.name) + "</b>#" + esc(p.number) + "<br>No image in the card databases yet" });
+    var img = imgTag(p.images, { lazy: true, alt: p.name, fbHtml: placeholder(p.name, setsByKey[p.set] ? setsByKey[p.set].name : p.set, p.number) });
     return '<div class="pocket' + pcCls(p.images) + '" data-k="' + esc(p.key) + '">' + img +
       cap + "</div>";
   }
@@ -246,7 +272,7 @@
     $("zoomInfo").innerHTML = "<h3>" + esc(p.name) + "</h3><div>" + esc(s ? s.name : p.set) + " · #" + esc(p.number) + (p.variant ? " · " + esc(p.variant) : "") + "</div><dl>" +
       "<dt>Grade</dt><dd>" + esc(p.grade) + "</dd>" +
       "<dt>Quantity</dt><dd>" + p.qty + "</dd>" +
-      "<dt>Per card</dt><dd>" + money(p.unitCents) + "</dd>" + priceDetail(p.rows) +
+      "<dt>Per card</dt><dd>" + money(p.unitCents) + "</dd>" + priceDetail(p.rows) + priceHistory(p.rows) +
       (p.qty > 1 || p.rows.length > 1 ? "<dt>Total</dt><dd>" + money(p.valueCents) + (p.rows.length > 1 ? " (" + p.rows.map(function (r) { return "x" + r.qty + " · " + money(r.valueCents); }).join(", ") + ")" : "") + "</dd>" : "") +
       (p.rows.some(function (r) { return r.notes; }) ? "<dt>Notes</dt><dd>" + esc(p.rows.map(function (r) { return r.notes; }).filter(Boolean).join(", ")) + "</dd>" : "") +
       (p.rows.some(function (r) { return r.folder; }) ? "<dt>Folder</dt><dd>" + esc(p.rows.map(function (r) { return r.folder; }).filter(Boolean).join(", ")) + "</dd>" : "") +
@@ -454,10 +480,27 @@
     var b = ev.target.closest("button[data-tab]"); if (b) showTab(b.getAttribute("data-tab"), null, true);
   });
 
+  // Images found after the page loaded (the hosted site's image fill), by row key: fill in rows that had none
+  // (pockets share the row's images array) and redraw the open tab. Returns how many rows changed.
+  function addImages(found) {
+    var n = 0;
+    D.entries.forEach(function (e) {
+      var im = found[e.key];
+      if (!im || !im.length || (e.images && e.images.length)) return;
+      if (!e.images) e.images = [];
+      Array.prototype.push.apply(e.images, im); n++;
+    });
+    var on = document.querySelector(".tabs button.on"), tab = on ? on.getAttribute("data-tab") : "sets";
+    if (n && tab === "sets") render();
+    else if (n && tab === "dex") showRegion(curReg.key, false);
+    else if (n && EXT[tab] && tab !== "account" && tab !== "admin") EXT[tab].show();
+    return n;
+  }
+
   // Shared helpers for the feature scripts (binders.js, ...), which load after this file.
   window.VB = {
     capHTML: capHTML, chip: chip, gradeChip: gradeChip, priceChips: priceChips, priceDetail: priceDetail,
-    D: D, $: $, money: money, esc: esc, numKey: numKey, imgTag: imgTag, pcCls: pcCls, firstSrc: firstSrc, setZoomImg: setZoomImg,
+    D: D, $: $, money: money, esc: esc, numKey: numKey, imgTag: imgTag, placeholder: placeholder, addImages: addImages, pcCls: pcCls, firstSrc: firstSrc, setZoomImg: setZoomImg,
     DEX: DEX, byEntryKey: byEntryKey, byPcId: byPcId, setsByKey: setsByKey, showTab: showTab,
     registerTab: function (tab, viewId, show, hash) { VIEWS[tab] = [viewId]; EXT[tab] = { show: show, hash: hash || tab }; }
   };

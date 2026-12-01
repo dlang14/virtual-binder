@@ -1,0 +1,16 @@
+{
+  "name": "virtual-binder",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "sst deploy",
+    "remove": "sst remove",
+    "typecheck": "tsc --noEmit",
+    "build:web": "node web/build.mjs"
+  },
+  "devDependencies": {
+    "sst": "3.17.10",
+    "typescript": "^5"
+  }
+}

@@ -1,0 +1,14 @@
+# Only for the hosted app's Lambdas (SST builds Python functions from a uv workspace).
+# The local app needs none of this: it is standard-library Python run with python3.
+[project]
+name = "virtual-binder"
+version = "0.0.1"
+requires-python = "==3.12.*"
+dependencies = []
+
+[tool.uv.workspace]
+members = ["hosted"]
+
+[dependency-groups]
+# Tests only (tests/test_hosted.py checks S3 error handling); SST exports --no-dev, so it isn't bundled.
+dev = ["boto3>=1.36"]

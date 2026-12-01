@@ -1,0 +1,8 @@
+# Copy to backend.hcl (gitignored), then: tofu init -backend-config=backend.hcl
+# The state bucket is created once by hand; see docs/hosting.md.
+bucket       = "virtual-binder-tofu-state-<account id>"
+key          = "virtual-binder/prod.tfstate"
+region       = "us-east-1"
+profile      = "dlang-sandbox"
+encrypt      = true
+use_lockfile = true

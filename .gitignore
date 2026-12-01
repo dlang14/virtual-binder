@@ -32,3 +32,19 @@ theme-previews/
 .env.*
 !.env.example
 data/tcgplayer_ids.json
+
+# Hosted app: SST state and build output, OpenTofu working files and per-person settings
+node_modules/
+.sst/
+sst-env.d.ts
+web/dist/
+.venv/
+infra/.terraform/
+infra/**/*.tfstate
+infra/**/*.tfstate.*
+infra/**/*.tfvars
+!infra/**/*.tfvars.example
+infra/**/backend.hcl
+.aws-account-id
+infra/tfplan
+**/sst.pyi

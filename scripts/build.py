@@ -9,7 +9,7 @@ Pokemon TCG API (api.pokemontcg.io) with TCGdex (api.tcgdex.net) as the
 fallback, prices every English card at its own condition (see scripts/pricing/), and writes:
     data/cards.json      full matched card data
     binder-data.js       the same data as a JS global, so index.html works over file://
-    data/history/<csv name>/<date>.json   a value snapshot (one per day) for the Value tab
+    data/history/<csv name>/<date>.json   a value snapshot (one per day) for the Value tab and per-card price history
 API responses are cached in data/cache/ (delete it to force a refresh).
 Matching needs no key. Prices need a free JustTCG key (JUSTTCG_API_KEY in the environment or in a gitignored .env);
 without one every card keeps its PriceCharting price from the CSV, labelled as such. See README, "Pricing".
@@ -32,6 +32,7 @@ from pricing import (CardCatalog, IdRegistry, JustTcgClient, PricingService, Ttl
 from pricing.collection import price_entries  # noqa: E402
 from pricing.net import get_keys  # noqa: E402
 from manage.store import row_keys  # noqa: E402
+from imagefill import FOUND, MISS, FAILED, RETRY_MISS, ImageFill  # noqa: E402
 
 # PriceCharting console-name -> where the cards live.
 #   ptcg: Pokemon TCG API set ids (first one is the "main" set used for the missing-card view)
@@ -253,7 +254,7 @@ UA = {"User-Agent": "virtual-binder/1.0 (personal collection viewer)"}
 
 _down = {}  # host -> failed requests this build
 
-def get_json(url, cache_name, max_age=None, tries=5):
+def get_json(url, cache_name, max_age=None, tries=5, timeout=60):
     """GET a JSON URL, cached in data/cache/<cache_name>. max_age (seconds) refetches older cache files."""
     cache_name = re.sub(r'[<>:"/\\|?*\s]', "_", cache_name)  # characters Windows (or any OS) can't use in a file name
     path = os.path.join(CACHE, cache_name)
@@ -267,14 +268,15 @@ def get_json(url, cache_name, max_age=None, tries=5):
     for attempt in range(tries):
         try:
             req = urllib.request.Request(url, headers=UA)
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 data = json.load(r)
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f)
             return data
         except Exception as e:  # rate limits / timeouts on the keyless API
             last = e
-            time.sleep(2 + attempt * 3)
+            if attempt + 1 < tries:
+                time.sleep(2 + attempt * 3)
     print(f"  ! failed {url}: {last}", file=sys.stderr)
     if isinstance(last, urllib.error.URLError) and "CERTIFICATE_VERIFY_FAILED" in str(last):
         print("  ! Python can't verify HTTPS certificates. See 'Troubleshooting' in README.md.", file=sys.stderr)
@@ -408,6 +410,72 @@ def dex_card(card_id, lang="en", max_age=None):
     return get_json(f"https://api.tcgdex.net/v2/{lang}/cards/{urllib.parse.quote(card_id)}",
                     f"dexcard_{lang}_{card_id.replace('/', '_')}.json", max_age)
 
+def image_lookups(pools):
+    """Card-database lookups for rows matched without an image, then PriceCharting's photo (see scripts/imagefill.py)."""
+    quick = {"tries": 1, "timeout": 15}   # a slow API costs one short wait per row; the next build retries
+
+    def found(img, thumb=None, **extra):
+        return FOUND, {"img": img, "thumb": thumb or img, **extra}
+
+    def cfg_of(e):
+        return pools.get(e["console"], {}).get("cfg", {})
+
+    def tcgdex_again(e):
+        # Set lists are cached for good; TCGdex adds images to new promos later, so ask for the card itself.
+        m = e["match"]
+        if not m or m["source"] != "TCGdex":
+            return None
+        lang = cfg_of(e).get("lang", "en")
+        d = get_json(f"https://api.tcgdex.net/v2/{lang}/cards/{urllib.parse.quote(m['id'])}",
+                     f"dexcard_{lang}_{m['id'].replace('/', '_')}.json", max_age=86400, **quick)
+        if d is None:
+            return FAILED, None
+        return found(f"{d['image']}/high.webp", f"{d['image']}/low.webp") if d.get("image") else (MISS, None)
+
+    def ptcg_in_sets(e):
+        # Only this row's own Pokemon TCG API sets, so a same-name card from another set is never borrowed.
+        cfg = cfg_of(e)
+        sids = cfg.get("ptcg", []) + cfg.get("extra_ptcg", [])
+        num = (e["match"] or {}).get("number") or e["number"]
+        if not sids or not num or cfg.get("number_only") or cfg.get("classic_dex"):
+            return None
+        q = urllib.parse.urlencode({"q": f"({' OR '.join('set.id:' + s for s in sids)}) number:\"{num}\"",
+                                    "pageSize": 20, "select": "id,name,number,images,set"})
+        d = get_json(f"https://api.pokemontcg.io/v2/cards?{q}", f"ptcgfill_{'-'.join(sids)}_{num}.json",
+                     max_age=RETRY_MISS, **quick)
+        if d is None:
+            return FAILED, None
+        for c in d.get("data", []):
+            imgs = c.get("images") or {}
+            if norm_num(c["number"]) == norm_num(num) and name_score(e["name"], c["name"]) >= 0.75 and imgs.get("small"):
+                return found(imgs.get("large") or imgs["small"], imgs["small"])
+        return MISS, None
+
+    def original_print(e):
+        # 30th Celebration classic reprints borrow the original card's image, as matching does.
+        cfg, m = cfg_of(e), e["match"]
+        if not m or m["set"] not in cfg.get("classic_dex", []) or not e["number"]:
+            return None
+        q = urllib.parse.urlencode({"q": f'name:"{e["name"]}" number:{e["number"]}', "pageSize": 10,
+                                    "select": "id,name,number,images,set", "orderBy": "set.releaseDate"})
+        d = get_json(f"https://api.pokemontcg.io/v2/cards?{q}",
+                     f"ptcg_search_{norm_name(e['name']).replace(' ', '_')}_{e['number']}.json", max_age=RETRY_MISS, **quick)
+        if d is None:
+            return FAILED, None
+        for c in d.get("data", []):
+            if norm_name(c["name"]) == norm_name(e["name"]) and (c.get("images") or {}).get("large"):
+                return found(c["images"]["large"], c["images"].get("small"))
+        return MISS, None
+
+    def pricecharting(e):
+        r = pc_photo(e["pcId"])
+        if r.get("img"):
+            return found(r["img"], r.get("thumb"), page=r.get("page"))
+        status = r.get("status")
+        return (FAILED, None) if status is not None and (status == 0 or status in (403, 429) or status >= 500) else (MISS, None)
+
+    return [tcgdex_again, ptcg_in_sets, original_print], pricecharting
+
 def dex_twin(e, pool):
     """TCGdex card id for a matched row: the match itself, or the TCGdex card in the same set slot."""
     m = e.get("match")
@@ -520,6 +588,8 @@ def parse_args():
     ap.add_argument("--price-new-only", action="store_true",
                     help="never refetch a price just because the cache entry is old: only cards with no cached price are requested "
                          "(what the add-card server uses, so adding a card doesn't refresh the whole collection)")
+    ap.add_argument("--usage-file", metavar="PATH",
+                    help="write this build's JustTCG requests, cards and last reported quota to PATH (JSON)")
     ap.add_argument("--max-justtcg-requests", type=int, default=30, metavar="N",
                     help="stop after N JustTCG requests in one build (default 30; the free tier allows 100 a day, 1,000 a month)")
     ap.add_argument("--max-pkmnprices-requests", type=int, default=100, metavar="N",
@@ -527,6 +597,17 @@ def parse_args():
                          "Only cards TCGdex has no TCGplayer id for are searched, once each.")
     ap.add_argument("--no-types", action="store_true",
                     help="skip the per-card TCGdex lookups that add Pokemon types (used by My Binders filters)")
+    ap.add_argument("--no-pc-photos", action="store_true",
+                    help="never fetch PriceCharting product photos for rows with no card-database image")
+    ap.add_argument("--fill-images", type=int, default=40, metavar="N",
+                    help="ask the card databases again for at most N rows matched without an image (default 40; 0 uses only "
+                         "images found by earlier builds). Results are remembered in data/cache/images.json.")
+    ap.add_argument("--max-pc-photos", type=int, default=-1, metavar="N",
+                    help="fetch at most N PriceCharting photos in one build (default: no limit)")
+    ap.add_argument("--fill-seconds", type=int, default=0, metavar="S",
+                    help="stop looking up images after S seconds; the rest wait for the next build (default: no limit)")
+    ap.add_argument("--skip-failed-for", type=int, default=0, metavar="S",
+                    help="don't retry an image lookup that failed less than S seconds ago (default 0: retry every build)")
     return ap.parse_args()
 
 def read_json_file(path, label):
@@ -541,6 +622,24 @@ def read_json_file(path, label):
         return None
 
 HISTORY = os.path.join(ROOT, "data", "history")
+SERIES_DAYS = 90   # per-card price points sent to the page
+
+def card_key(e):
+    """Stable id of one card's price across days: PriceCharting product (variant included), grade, wear."""
+    return f"{e['pcId']}|{e['grade']}|{(e.get('price') or {}).get('cond') or ''}"
+
+def card_series(snaps, days=SERIES_DAYS):
+    """{"dates": [...], "cards": {card key: [unit cents or None per date]}} from the newest `days` snapshots."""
+    snaps = snaps[-days:]
+    cards = {}
+    for i, x in enumerate(snaps):
+        for it in (x.get("items") or {}).values():
+            ck = it.get("ck")
+            if ck:
+                row = cards.setdefault(ck, [None] * len(snaps))
+                if row[i] is None:
+                    row[i] = it.get("u")
+    return {"dates": [x["date"] for x in snaps], "cards": cards}
 
 def save_snapshot(csv_path, entries, date, generated):
     """Write data/history/<csv name>/<date>.json (one per day; a same-day rebuild replaces it) and
@@ -550,8 +649,11 @@ def save_snapshot(csv_path, entries, date, generated):
     os.makedirs(folder, exist_ok=True)
     items = {}
     for e in entries:
+        p = e.get("price") or {}
+        e["ck"] = card_key(e)
         items[e["key"]] = {"u": e["unitCents"], "v": e["valueCents"], "q": e["qty"], "pc": e["pcId"],
-                           "g": e["grade"], "n": e["product"], "s": e["console"]}
+                           "g": e["grade"], "n": e["product"], "s": e["console"], "ck": e["ck"], "t": p.get("pid"),
+                           "pr": p.get("printing"), "src": p.get("state"), "ok": not p.get("unverified")}
     snap = {"version": 1, "date": date, "generated": generated, "source": os.path.basename(csv_path),
             "totalCents": sum(e["valueCents"] for e in entries), "cards": sum(e["qty"] for e in entries),
             "rows": len(entries), "items": items,
@@ -573,7 +675,8 @@ def save_snapshot(csv_path, entries, date, generated):
     print(f"history: snapshot {date} saved in data/history/{stem}/ ({len(snaps)} snapshot(s))", file=sys.stderr)
     return {"folder": stem, "current": date,
             "series": [{**{k: x.get(k) for k in ("date", "totalCents", "cards", "rows")}, "basis": x.get("basis", "pricecharting")} for x in snaps],
-            "prev": {"date": prev["date"], "items": prev["items"]} if prev else None}
+            "prev": {"date": prev["date"], "items": prev["items"]} if prev else None,
+            "perCard": card_series(snaps[:pos + 1])}
 
 def price_rows(entries, pools, args):
     """Run the pricing service over the matched rows. Returns the Coverage report (rows are updated in place)."""
@@ -598,7 +701,16 @@ def price_rows(entries, pools, args):
 
     cov = price_entries(entries, service, tcgdex_id)
     service.save()
+    if args.usage_file:
+        write_usage(args.usage_file, provider)
     return cov
+
+def write_usage(path, provider):
+    """What this build spent on JustTCG, for the hosted usage log. Never holds the key."""
+    out = {"requests": provider.requests_made if provider else 0, "cards": provider.cards_sent if provider else 0,
+           "quota": dict(provider.quota) if provider else {}, "at": int(time.time())}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(out, f)
 
 def main():
     args = parse_args()
@@ -750,17 +862,20 @@ def main():
     # Real sets first in release order, then promo / non-English groups at the back of the binder.
     sets.sort(key=lambda s: (s["completeList"] is None, s["release"] or "9999", s["name"]))
 
-    # Image sources per row, in order of preference: card database image, then PriceCharting's photo.
-    # (The site falls back to official artwork / a labeled sleeve when none load.)
+    # Image per row: the matched card's database image, else one found by the image fill (card databases asked
+    # again, then PriceCharting's photo). The site shows a labeled placeholder when there is none.
+    db_lookups, pc_lookup = image_lookups(pools)
+    fill = ImageFill(os.path.join(CACHE, "images.json"), db_lookups, None if args.no_pc_photos else pc_lookup,
+                     max_lookups=max(args.fill_images, 0), max_pc=None if args.max_pc_photos < 0 else args.max_pc_photos,
+                     seconds=max(args.fill_seconds, 0), skip_failed=max(args.skip_failed_for, 0))
     for e in entries:
-        imgs = []
         if e["match"] and e["match"].get("img"):
-            imgs.append({"img": e["match"]["img"], "thumb": e["match"].get("thumb") or e["match"]["img"], "source": "db"})
+            e["images"] = [{"img": e["match"]["img"], "thumb": e["match"].get("thumb") or e["match"]["img"], "source": "db"}]
         else:
-            pc = pc_photo(e["pcId"])
-            if pc.get("img"):
-                imgs.append({"img": pc["img"], "thumb": pc.get("thumb") or pc["img"], "source": "pc", "page": pc.get("page")})
-        e["images"] = imgs
+            hit = fill.find(e)
+            e["images"] = [hit] if hit else []
+    fill.save()
+    print(fill.summary(), file=sys.stderr)
     no_img = [e for e in entries if not e["images"]]
     print(f"images: {sum(1 for e in entries if e['images'] and e['images'][0]['source'] == 'pc')} PriceCharting photos, "
           f"{len(no_img)} rows with no image", file=sys.stderr)

@@ -14,7 +14,7 @@ Virtual Binder turns a [PriceCharting](https://www.pricecharting.com/) collectio
 - **Value over time:** every build saves a snapshot of your collection's value, so the Value tab can chart it and list your biggest gainers and losers since the last export. PriceCharting doesn't keep that history for you. See [Value over time](#value-over-time).
 - **Set Completion:** pick any of TCGdex's English sets to see every card in it in set-number order, which ones you own (with your value) and which you're missing, and what it would cost to finish the set. See [Set Completion](#set-completion).
 - **Add cards:** search TCGdex by name (with optional set and number), pick a printing, condition and quantity, and save the card to your collection file; it is priced and your pages update on their own. You can also edit a card's condition and quantity, or remove it, from its zoom panel. See [Add, edit and remove cards](#add-edit-and-remove-cards).
-- **Image fallbacks:** card images come from TCGdex or the Pokémon TCG API. If neither has an image, the PriceCharting product photo is used and tagged **PC photo**. If that's missing too, the binder shows official artwork or a labeled sleeve. Images that fail to load fall back to the next source automatically.
+- **Image fallbacks:** card images come from TCGdex or the Pokémon TCG API. If neither has an image, the PriceCharting product photo is used and tagged **PC photo**. If that's missing too, the pocket shows a placeholder with the card's name, set and number (Pokédex slots show official artwork). Images that fail to load fall back to the next source automatically. See [Missing images](#missing-images).
 - **Prices at each card's own condition:** English cards are priced from TCGplayer market prices (via JustTCG) at the condition in your notes column (no note = Near Mint) and the right printing. A card with no exact price shows a labelled PriceCharting price or "no price", never another condition's. See [Pricing](#pricing).
 
 ## Requirements
@@ -146,6 +146,7 @@ Pick a look from the **Theme** menu at the top right of every tab. Your choice i
   - Chrome, Edge and Firefox keep `localStorage` for local `file://` pages.
   - Safari usually blocks storage for local files. The page shows a note when that happens, and picks only last until you close the page.
 - **Export / Import picks:** use the buttons in any region header. Export downloads `picks.json`, covering every region, and Import loads one back. Use this to move picks between browsers.
+- **Hosted site:** picks are saved to your account instead, so they follow you to other devices.
 - **Permanent:** save an exported file as `data/picks.json` and rebuild. Those picks become the defaults in every browser. A choice made in a browser still takes priority.
 
 ## My Binders
@@ -173,6 +174,14 @@ The **My Binders** tab is for binders you lay out yourself.
 
 The build looks up each owned English card on TCGdex once (about one request per card, cached in `data/cache/dexcard_*.json`) to get its Pokémon type and whether it's a Trainer or Energy card. A first build of a few hundred cards takes about 30 seconds more. Japanese prints and rows that aren't in TCGdex have no type. Run `python3 scripts/build.py --no-types` to skip the lookups.
 
+### Missing images
+
+Some cards have no image in the card databases when they're matched: new promos TCGdex hasn't added art for yet, or a lookup that failed because an API was down. For those rows each build asks again: TCGdex for the card itself, the Pokémon TCG API within the row's own sets (by number and name, so another set's card is never borrowed), the original print for 30th Celebration classic reprints, and then PriceCharting's photo.
+
+- Found images are saved in `data/cache/images.json` and reused; a card with an image is never looked up again.
+- A source that had nothing is asked again after 3 days. A request that failed is retried on the next build.
+- `--fill-images N` caps the card-database retries per build (default 40; `0` uses only images found earlier). `--max-pc-photos N` caps PriceCharting photo fetches (default: no limit). `--fill-seconds S` stops looking after S seconds (default: no limit). Whatever is left waits for the next build. `--no-pc-photos` never fetches PriceCharting photos. `--skip-failed-for S` doesn't retry a lookup that failed less than S seconds ago (the hosted upload fill uses this).
+
 ## Value over time
 
 Each build saves a snapshot to `data/history/<csv name>/<date>.json`, for example `data/history/collection/2026-11-03.json`. A snapshot holds the date, total value, card and row counts, and each row's per-card price and value, keyed by the same stable row key as picks and binders. A snapshot also records whether its prices were TCGplayer per condition or PriceCharting; when that changes between two snapshots, the Value tab says so, because the gainers and losers then mostly reflect the switch.
@@ -190,6 +199,10 @@ Each build saves a snapshot to `data/history/<csv name>/<date>.json`, for exampl
 - **Options:** `--snapshot-date 2026-10-01` files a build under another date (useful for an older export you still have). `--no-history` skips saving a snapshot.
 
 Prices are only ever the ones each build got from its sources (see [Pricing](#pricing)); nothing is estimated between snapshots.
+
+### Price history per card
+
+Each snapshot item also keeps a card key (PriceCharting id, grade and wear), the TCGplayer id and printing, the price source and whether the match was verified. The build sends the last 90 days of each card's price to the page; the card zoom panel shows a sparkline, the range, and the change over 1, 7 and 30 days once there are two or more days. Rows still pair up when a folder or quantity changes, because the card key doesn't include them. Snapshots from before this change have no card key and aren't in the per-card history.
 
 ## Set Completion
 
@@ -282,10 +295,20 @@ PKMNPRICES_API_KEY=...
 
 A search page would call `search()`, let the person pick a card, a condition and a printing, then call `price_many()` with one item.
 
+## Hosted version
+
+`myvirtualbinder.com` runs the same binder for invited friends, each with their own collection: sign in, upload your PriceCharting CSV from the **Account** tab, and add or edit cards as usual. It's AWS infrastructure in `infra/` (OpenTofu) plus an API, a page builder and the site in `sst.config.ts` (SST). See [docs/hosting.md](docs/hosting.md) for setup, the GoDaddy DNS steps, inviting people and limits.
+
+Every night at 08:00 UTC (3 AM EST, 4 AM EDT) a scheduled job runs **Refresh prices** for every account with a collection, so the per-card price history gets one point a day. Details: [docs/hosting.md, Nightly refresh](docs/hosting.md#nightly-refresh).
+
+**Refresh prices** is for admins only; everyone else gets the nightly refresh. The **Admin** tab shows JustTCG usage under the app's one key: JustTCG's own daily and monthly counters (as last reported), and every request the app made per user and per trigger. Details: [docs/hosting.md, JustTCG usage](docs/hosting.md#justtcg-usage).
+
 ## Tests
 
 ```bash
 python3 -m unittest discover -s tests -v
+npm run typecheck                                  # sst.config.ts
+(cd infra && tofu fmt -check -recursive && tofu init -backend=false && tofu validate)
 ```
 
 The tests use made-up cards and make no network requests.
@@ -311,7 +334,7 @@ The files the build generates contain your collection and PriceCharting's prices
 - `data/picks.json`
 - `data/binders.json`
 - `data/history/`
-- `data/cache/pc_*.json`
+- `data/cache/pc_*.json` and `data/cache/images.json`
 - `data/tcgplayer_ids.json` and `.env` (your API keys)
 
 PriceCharting's data is licensed for personal use, so **don't publish your generated files or your CSV**. The included `.gitignore` already excludes them, along with every `*.csv` except the sample. To share your binder, share screenshots instead.
@@ -328,12 +351,18 @@ styles.css          binder look
 themes.css          theme colors (Theme menu)
 themes.js           Theme menu and saved choice
 scripts/build.py    CSV -> binder-data.js (Python standard library only)
+scripts/imagefill.py  images for cards matched without one, remembered in data/cache/images.json
 scripts/serve.py    local server: the page, the add / edit / remove API, and the rebuild after each change
 scripts/manage/     collection CSV store, the search / add / edit / remove service (no HTTP; an API can wrap it later), set_aliases.json, background rebuild
 add.js              Add cards tab and the edit / remove panel
 scripts/pricing/    per-condition pricing: card catalog, pricing service, JustTCG client (see Pricing)
 tests/              unit tests (python3 -m unittest discover -s tests)
 data/sample-collection.csv   made-up example rows to try the site
+hosted/vb_hosted/    hosted API and page builder (AWS Lambda)
+hosted/devstack.py  local preview of the hosted site with a fake sign-in
+web/                hosted page build: sign-in, Account and Admin tabs, iPhone layout
+infra/              OpenTofu: DNS zone, Cognito, DynamoDB, S3, secrets
+sst.config.ts       SST: API, builder Lambda, CloudFront site and domain
 ```
 
 ## Data sources and credits
