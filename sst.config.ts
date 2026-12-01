@@ -185,6 +185,29 @@ export default $config({
     api.route("GET /api/health", apiFn.arn);
     api.route("ANY /api/{proxy+}", apiFn.arn, { auth: { jwt: { authorizer: auth.id } } });
 
+    // Nightly "Refresh prices" for every account; EventBridge cron is UTC: 08:00 is 3 AM EST, 4 AM EDT.
+    // NIGHTLY_SCHEDULE=off leaves it out.
+    const nightly = process.env.NIGHTLY_SCHEDULE ?? "cron(0 8 * * ? *)";
+    if (nightly !== "off") {
+      new sst.aws.Cron("NightlyRefresh", {
+        schedule: nightly as `cron(${string})` | `rate(${string})`,
+        function: {
+          handler: "hosted/vb_hosted/nightly.handler",
+          runtime: "python3.12",
+          architecture: "arm64",
+          memory: "256 MB",
+          timeout: "1 minute",
+          copyFiles: scripts,
+          environment: { ...shared, BUILDER_FUNCTION: builder.name },
+          permissions: [
+            tableAccess,
+            listBucket,
+            { actions: ["lambda:InvokeFunction"], resources: [builder.arn] },
+          ],
+        },
+      });
+    }
+
     // One CloudFront distribution for the site and /api. Authorization has to be in the cache
     // key for CloudFront to pass it on; TTLs stay 0 and the API answers no-store.
     const domain =

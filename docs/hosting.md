@@ -37,6 +37,16 @@ After a **CSV upload** the builder keeps going past those caps until every image
 - Near the 15-minute Lambda timeout the builder starts a new run of itself. One upload gets at most 4 runs (about an hour of builder time, enough for several hundred cards); after that, or if a whole image build finds almost nothing new (a source keeps failing), the fill stops and **Refresh prices** looks for the rest. Failed lookups aren't retried within the same fill.
 - The image fill doesn't count against the daily refresh limit; the upload itself counts as one refresh, as before. Progress is kept in the `FILL` item in the table.
 
+### Nightly refresh
+
+`NightlyRefresh` (an `sst.aws.Cron` in `sst.config.ts`) runs `hosted/vb_hosted/nightly.py` at 08:00 UTC: 3 AM EST, 4 AM EDT (EventBridge cron is UTC only).
+
+- It starts the same full build as **Refresh prices** for each `users/<sub>/collection.csv`, through the same per-user build lock, with the same JustTCG pacing and `FULL_MAX_JUSTTCG_REQUESTS` cap. Accounts an admin turned off are skipped. It doesn't count against `USER` daily limits.
+- If a build is running (a manual refresh or an image fill), the nightly one is queued after it. Prices fetched in the last 24 hours come from the cache, so a refresh just before the nightly run costs no extra JustTCG requests.
+- The snapshot lands in `users/<sub>/history/<UTC date>.json`; a second build the same day replaces it.
+- JustTCG on the free plan: one full refresh costs about 1 request per 20 TCGplayer-priced cards (a 255-card collection is 13), so a nightly run is about 400 of the 1,000 monthly requests. The 100-a-day and 10-a-minute limits are shared by every account, so with several large collections the later ones may get "price pending" until the next night.
+- Change the time with `NIGHTLY_SCHEDULE="cron(0 9 * * ? *)"`, or leave the job out with `NIGHTLY_SCHEDULE=off`, when you run `sst deploy`.
+
 ## One-time setup
 
 You need the AWS CLI, [OpenTofu](https://opentofu.org/) 1.8 or later, Node.js 20 or later, [uv](https://docs.astral.sh/uv/), and the `dlang-sandbox` AWS profile signed in. Everything below uses `us-east-1`.

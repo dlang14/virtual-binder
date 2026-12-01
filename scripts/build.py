@@ -9,7 +9,7 @@ Pokemon TCG API (api.pokemontcg.io) with TCGdex (api.tcgdex.net) as the
 fallback, prices every English card at its own condition (see scripts/pricing/), and writes:
     data/cards.json      full matched card data
     binder-data.js       the same data as a JS global, so index.html works over file://
-    data/history/<csv name>/<date>.json   a value snapshot (one per day) for the Value tab
+    data/history/<csv name>/<date>.json   a value snapshot (one per day) for the Value tab and per-card price history
 API responses are cached in data/cache/ (delete it to force a refresh).
 Matching needs no key. Prices need a free JustTCG key (JUSTTCG_API_KEY in the environment or in a gitignored .env);
 without one every card keeps its PriceCharting price from the CSV, labelled as such. See README, "Pricing".
@@ -620,6 +620,24 @@ def read_json_file(path, label):
         return None
 
 HISTORY = os.path.join(ROOT, "data", "history")
+SERIES_DAYS = 90   # per-card price points sent to the page
+
+def card_key(e):
+    """Stable id of one card's price across days: PriceCharting product (variant included), grade, wear."""
+    return f"{e['pcId']}|{e['grade']}|{(e.get('price') or {}).get('cond') or ''}"
+
+def card_series(snaps, days=SERIES_DAYS):
+    """{"dates": [...], "cards": {card key: [unit cents or None per date]}} from the newest `days` snapshots."""
+    snaps = snaps[-days:]
+    cards = {}
+    for i, x in enumerate(snaps):
+        for it in (x.get("items") or {}).values():
+            ck = it.get("ck")
+            if ck:
+                row = cards.setdefault(ck, [None] * len(snaps))
+                if row[i] is None:
+                    row[i] = it.get("u")
+    return {"dates": [x["date"] for x in snaps], "cards": cards}
 
 def save_snapshot(csv_path, entries, date, generated):
     """Write data/history/<csv name>/<date>.json (one per day; a same-day rebuild replaces it) and
@@ -629,8 +647,11 @@ def save_snapshot(csv_path, entries, date, generated):
     os.makedirs(folder, exist_ok=True)
     items = {}
     for e in entries:
+        p = e.get("price") or {}
+        e["ck"] = card_key(e)
         items[e["key"]] = {"u": e["unitCents"], "v": e["valueCents"], "q": e["qty"], "pc": e["pcId"],
-                           "g": e["grade"], "n": e["product"], "s": e["console"]}
+                           "g": e["grade"], "n": e["product"], "s": e["console"], "ck": e["ck"], "t": p.get("pid"),
+                           "pr": p.get("printing"), "src": p.get("state"), "ok": not p.get("unverified")}
     snap = {"version": 1, "date": date, "generated": generated, "source": os.path.basename(csv_path),
             "totalCents": sum(e["valueCents"] for e in entries), "cards": sum(e["qty"] for e in entries),
             "rows": len(entries), "items": items,
@@ -652,7 +673,8 @@ def save_snapshot(csv_path, entries, date, generated):
     print(f"history: snapshot {date} saved in data/history/{stem}/ ({len(snaps)} snapshot(s))", file=sys.stderr)
     return {"folder": stem, "current": date,
             "series": [{**{k: x.get(k) for k in ("date", "totalCents", "cards", "rows")}, "basis": x.get("basis", "pricecharting")} for x in snaps],
-            "prev": {"date": prev["date"], "items": prev["items"]} if prev else None}
+            "prev": {"date": prev["date"], "items": prev["items"]} if prev else None,
+            "perCard": card_series(snaps[:pos + 1])}
 
 def price_rows(entries, pools, args):
     """Run the pricing service over the matched rows. Returns the Coverage report (rows are updated in place)."""

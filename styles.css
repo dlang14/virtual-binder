@@ -376,3 +376,7 @@ main[hidden]{display:none}
 .edit-row button{padding:6px 10px;font-size:13px}
 .edit-row button.danger{background:transparent;color:var(--bad);border:1px solid var(--bad)}
 .edit-msg{flex:1 1 100%;color:var(--bad)}
+.spark path{fill:none;stroke:currentColor;stroke-width:1.5}
+.spark-meta{font-size:.85em;opacity:.8}
+.spark-meta .up{color:#15803d}
+.spark-meta .down{color:#b91c1c}

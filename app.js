@@ -168,6 +168,26 @@
     });
     return "<dt>Price</dt><dd>" + lines.join("<br>") + "</dd>";
   }
+  // Per-card price history from the daily snapshots (build.py card_series): sparkline plus change over 1, 7 and 30 days.
+  function priceHistory(rows) {
+    var PC = D.history && D.history.perCard, ck = rows[0] && rows[0].ck;
+    if (!PC || !ck) return "";
+    var vals = PC.cards[ck] || [], pts = [];
+    PC.dates.forEach(function (d, i) { if (vals[i] != null) pts.push({ t: Date.parse(d + "T00:00:00Z"), u: vals[i] }); });
+    if (pts.length < 2) return "<dt>History</dt><dd>Starts with this build; the nightly refresh adds a point each day.</dd>";
+    var last = pts[pts.length - 1], lo = Math.min.apply(null, pts.map(function (p) { return p.u; })), hi = Math.max.apply(null, pts.map(function (p) { return p.u; }));
+    var t0 = pts[0].t, span = last.t - t0 || 1, W = 160, Hh = 32;
+    var path = pts.map(function (p, i) { return (i ? "L" : "M") + ((p.t - t0) / span * W).toFixed(1) + "," + (hi === lo ? Hh / 2 : Hh - (p.u - lo) / (hi - lo) * Hh).toFixed(1); }).join("");
+    var chg = [1, 7, 30].map(function (n) {
+      var cut = last.t - n * 86400000, base = null;
+      pts.forEach(function (p) { if (p.t <= cut) base = p; });
+      if (!base) return "";
+      var d = last.u - base.u;
+      return '<span class="' + (d > 0 ? "up" : d < 0 ? "down" : "") + '">' + n + "d " + (d >= 0 ? "+" : "−") + money(Math.abs(d)) + (base.u ? " (" + (d >= 0 ? "+" : "−") + Math.abs(Math.round(d / base.u * 100)) + "%)" : "") + "</span>";
+    }).filter(Boolean).join(" · ");
+    return '<dt>History</dt><dd><svg class="spark" viewBox="-2 -2 ' + (W + 4) + " " + (Hh + 4) + '" width="' + (W + 4) + '" height="' + (Hh + 4) + '" role="img" aria-label="' + pts.length + ' daily prices"><path d="' + path + '"/></svg>' +
+      '<div class="spark-meta">' + money(lo) + "–" + money(hi) + " · " + pts.length + " daily prices" + (chg ? " · " + chg : "") + "</div></dd>";
+  }
   function pocketHTML(p) {
     var cap = capHTML({ name: p.name, variant: p.variant, price: money(p.unitCents), pc: true,
       chips: [gradeChip(p), priceChips(p.rows), p.qty > 1 ? chip("×" + p.qty, "qty") : ""],
@@ -252,7 +272,7 @@
     $("zoomInfo").innerHTML = "<h3>" + esc(p.name) + "</h3><div>" + esc(s ? s.name : p.set) + " · #" + esc(p.number) + (p.variant ? " · " + esc(p.variant) : "") + "</div><dl>" +
       "<dt>Grade</dt><dd>" + esc(p.grade) + "</dd>" +
       "<dt>Quantity</dt><dd>" + p.qty + "</dd>" +
-      "<dt>Per card</dt><dd>" + money(p.unitCents) + "</dd>" + priceDetail(p.rows) +
+      "<dt>Per card</dt><dd>" + money(p.unitCents) + "</dd>" + priceDetail(p.rows) + priceHistory(p.rows) +
       (p.qty > 1 || p.rows.length > 1 ? "<dt>Total</dt><dd>" + money(p.valueCents) + (p.rows.length > 1 ? " (" + p.rows.map(function (r) { return "x" + r.qty + " · " + money(r.valueCents); }).join(", ") + ")" : "") + "</dd>" : "") +
       (p.rows.some(function (r) { return r.notes; }) ? "<dt>Notes</dt><dd>" + esc(p.rows.map(function (r) { return r.notes; }).filter(Boolean).join(", ")) + "</dd>" : "") +
       (p.rows.some(function (r) { return r.folder; }) ? "<dt>Folder</dt><dd>" + esc(p.rows.map(function (r) { return r.folder; }).filter(Boolean).join(", ")) + "</dd>" : "") +

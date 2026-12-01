@@ -14,3 +14,5 @@
 - Cards with no image show a placeholder with their name, set and number.
 - Hosted: after a CSV upload, the builder keeps looking until every image-less card is checked (up to 4 builder runs), shows progress, and adds images to the open page as they arrive.
 - Pricing checks each TCGplayer match against the export row (name, number, set, variant words such as stamps or 1st Edition, and a price far from the export's). A mismatch keeps the export's PriceCharting price, shows an "unverified" chip, and is listed in the build report.
+- Hosted: a nightly **Refresh prices** for every account at 08:00 UTC (3 AM EST), through the same build lock and JustTCG caps.
+- Snapshots keep each card's price with its TCGplayer id, source and verified flag; the card zoom panel shows a 90-day sparkline and the change over 1, 7 and 30 days.

@@ -200,6 +200,10 @@ Each build saves a snapshot to `data/history/<csv name>/<date>.json`, for exampl
 
 Prices are only ever the ones each build got from its sources (see [Pricing](#pricing)); nothing is estimated between snapshots.
 
+### Price history per card
+
+Each snapshot item also keeps a card key (PriceCharting id, grade and wear), the TCGplayer id and printing, the price source and whether the match was verified. The build sends the last 90 days of each card's price to the page; the card zoom panel shows a sparkline, the range, and the change over 1, 7 and 30 days once there are two or more days. Rows still pair up when a folder or quantity changes, because the card key doesn't include them. Snapshots from before this change have no card key and aren't in the per-card history.
+
 ## Set Completion
 
 The Set Completion tab has a search box covering every English set on [TCGdex](https://tcgdex.dev), with the sets you own listed first. For the set you pick, it shows:
@@ -294,6 +298,8 @@ A search page would call `search()`, let the person pick a card, a condition and
 ## Hosted version
 
 `myvirtualbinder.com` runs the same binder for invited friends, each with their own collection: sign in, upload your PriceCharting CSV from the **Account** tab, and add or edit cards as usual. It's AWS infrastructure in `infra/` (OpenTofu) plus an API, a page builder and the site in `sst.config.ts` (SST). See [docs/hosting.md](docs/hosting.md) for setup, the GoDaddy DNS steps, inviting people and limits.
+
+Every night at 08:00 UTC (3 AM EST, 4 AM EDT) a scheduled job runs **Refresh prices** for every account with a collection, so the per-card price history gets one point a day. Details: [docs/hosting.md, Nightly refresh](docs/hosting.md#nightly-refresh).
 
 ## Tests
 
