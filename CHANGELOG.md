@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Nightly and manual **Refresh prices** always refetch JustTCG prices (they no longer reuse the 24-hour cache).
+- If a refresh gets no fresh quote for a card, the last listed JustTCG price is kept (not $0, and not a PriceCharting fallback when a previous TCGplayer price is on file).
+- Fix: a TCGdex cache constant no longer overwrote the 24-hour JustTCG price TTL, which had made nightly refreshes skip refetching for three days.
+
 - Hosted multi-user site for `myvirtualbinder.com` (see `docs/hosting.md`).
 - Invite-only sign-in with Cognito; first sign-in sets a new password.
 - Upload your own PriceCharting CSV; add, edit and remove cards online.

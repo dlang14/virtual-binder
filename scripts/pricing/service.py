@@ -51,9 +51,11 @@ def pick_price(prices: ProductPrices, tcgplayer_id: str, condition: Condition, w
 
 class PricingService:
     def __init__(self, catalog: CardCatalog, registry: IdRegistry, cache: TtlCache,
-                 provider: Optional[JustTcgClient] = None, offline: bool = False, disabled_reason: Optional[str] = None):
+                 provider: Optional[JustTcgClient] = None, offline: bool = False, disabled_reason: Optional[str] = None,
+                 ignore_cache: bool = False):
         self.catalog, self.registry, self.cache, self.provider, self.offline = catalog, registry, cache, provider, offline
         self.disabled_reason = disabled_reason
+        self.ignore_cache = ignore_cache
         self.cache_hits = 0
         self.id_lookups = 0
 
@@ -95,7 +97,7 @@ class PricingService:
         answers: Dict[Tuple[str, Condition], object] = {}
         todo = []
         for pid, cond in wanted:
-            raw = self.cache.get(f"{pid}|{cond.value}")
+            raw = None if self.ignore_cache else self.cache.get(f"{pid}|{cond.value}")
             if raw is not None:
                 answers[(pid, cond)] = ProductPrices.from_json(raw)
                 self.cache_hits += 1
@@ -113,7 +115,9 @@ class PricingService:
             else:
                 for p, a in self.provider.fetch(todo).items():  # type: ignore[union-attr]
                     answers[p] = a
-                    if isinstance(a, ProductPrices):
+                    # Keep a previous listing if this answer has no usable price, so a failed refresh
+                    # can still fall back to the last JustTCG quote in the cache.
+                    if isinstance(a, ProductPrices) and any(l.price is not None for l in a.listings):
                         self.cache.put(f"{p[0]}|{p[1].value}", a.to_json())
         for n in live:
             item, look = items[n], ids[n]

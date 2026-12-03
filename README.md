@@ -273,7 +273,7 @@ PKMNPRICES_API_KEY=...
 
 - JustTCG's free tier allows 100 requests a day and 1,000 a month. A full refresh of about 250 cards is roughly 13 requests. The build stops after `--max-justtcg-requests` (default 30).
 - PkmnPrices allows 500 credits a day; each card is searched at most once (`--max-pkmnprices-requests`, default 100).
-- Prices are cached for 24 hours in `data/cache/justtcg_prices.json`, so a second build the same day makes no price requests. The resolved TCGplayer id for each card is saved in `data/tcgplayer_ids.json`, so later builds make no id lookups at all.
+- Prices are cached for 24 hours in `data/cache/justtcg_prices.json`, so a second ordinary build the same day makes no price requests. `--refresh-prices` (the hosted nightly and manual refresh) ignores that cache and refetches every card; if a card gets no fresh quote, the last listed JustTCG price is kept. The resolved TCGplayer id for each card is saved in `data/tcgplayer_ids.json`, so later builds make no id lookups at all.
 - `--price-cache-only` prices from the cache and makes no price requests; `--pricecharting-only` skips the price APIs entirely.
 
 **Coverage report.** Every build prints how many rows were priced, how many are missing and why, which were skipped as non-English, any notes that were assumed, and how many API calls it made.

@@ -112,6 +112,16 @@ class PriceEntries(unittest.TestCase):
         self.assertIn("Unverified (1)", cov.format())
         self.assertIn("Pokemon Center", cov.format())
 
+    def test_mismatch_keeps_the_last_listed_justtcg_price_when_one_exists(self):
+        e = row()
+        del e["pcUnitCents"]
+        e["key"] = "row-stamp"
+        cov = price_entries([e], self.service, lambda _: None, previous={"row-stamp": {"u": 1800, "src": "priced", "pr": "Holofoil"}})
+        p = e["price"]
+        self.assertEqual((p["state"], p["src"], e["unitCents"]), ("kept", "last listed JustTCG (TCGplayer market)", 1800))
+        self.assertTrue(p["unverified"])
+        self.assertEqual((cov.kept, cov.fallback, cov.priced), (1, 0, 0))
+
 
 class ProductIdentity(unittest.TestCase):
     def test_parser_keeps_name_set_and_number_through_the_cache(self):

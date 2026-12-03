@@ -97,8 +97,9 @@
   var PR = D.pricing || {};
   $("subtitle").textContent = "From PriceCharting export " + D.source + " · built " + D.generated;
   $("stats").innerHTML =
-    stat("Collection value", money(T.valueCents), PR.priced ?
-      PR.priced + " rows priced per condition (TCGplayer)" + (PR.fallback + PR.skipped + PR.none ? " · " + (PR.fallback + PR.skipped) + " on PriceCharting (" + money(PR.fallbackValueCents) + ")" +
+    stat("Collection value", money(T.valueCents), PR.priced || PR.kept ?
+      PR.priced + " rows priced per condition (TCGplayer)" + (PR.kept ? " · " + PR.kept + " last listed TCGplayer (" + money(PR.keptValueCents) + ")" : "") +
+        (PR.fallback + PR.skipped + PR.none ? " · " + (PR.fallback + PR.skipped) + " on PriceCharting (" + money(PR.fallbackValueCents) + ")" +
         (PR.none ? " · " + PR.none + " no price" : "") : "") : D.entries.length ? "PriceCharting prices (no price API key set)" : "No cards yet") +
     stat("Cards", T.cards.toLocaleString(), T.rows + " entries · " + setCount + " sets") +
     (!mvp ? "" : '<div class="stat mvp">' + (mvp.images.length ? '<img src="' + esc(mvp.images[0].thumb) + '" alt="">' : "") +
@@ -139,15 +140,17 @@
   var WEAR = { NM: "Near Mint", LP: "Lightly Played", MP: "Moderately Played", HP: "Heavily Played", DMG: "Damaged" };
   // Chips for a card's rows: its wear when it isn't Near Mint, and a label when the price isn't a TCGplayer price.
   function priceChips(rows) {
-    var wear = {}, fb = 0, sk = 0, none = 0, pend = 0, uv = [], out = [];
+    var wear = {}, fb = 0, sk = 0, none = 0, pend = 0, kept = 0, uv = [], out = [];
     rows.forEach(function (e) {
       var p = e.price || {};
       if (p.cond && p.cond !== "NM") wear[p.cond] = 1;
-      if (p.pending) pend++;
+      if (p.pending && p.state !== "kept") pend++;
+      if (p.state === "kept") kept++;
       if (p.unverified) uv.push(p.reason); else if (p.state === "fallback") fb++; else if (p.state === "skipped") sk++; else if (p.state === "none" && !p.pending) none++;
     });
     Object.keys(wear).forEach(function (w) { out.push(chip(esc(w), "wear", "Condition from your notes: " + WEAR[w])); });
-    if (uv.length) out.push(chip("unverified", "unverified", uv.join("\n") + ". Showing the PriceCharting price from your export."));
+    if (uv.length) out.push(chip("unverified", "unverified", uv.join("\n") + ". Showing the last listed TCGplayer price when one is on file, otherwise the PriceCharting price from your export."));
+    if (kept) out.push(chip("last listed", "kept", "Last listed JustTCG / TCGplayer price: this refresh didn't get a new quote (empty answer, error, or a failed match)."));
     if (fb) out.push(chip("PC price", "pcprice", "PriceCharting price, not adjusted for condition: no TCGplayer price for this exact condition and printing"));
     if (sk) out.push(chip("PC price", "pcprice", "PriceCharting price: non-English cards aren't priced from TCGplayer"));
     if (pend) out.push(chip("price pending", "pending", "No price yet: the price service couldn't answer (daily or monthly limit, or an outage). A later add or rebuild retries."));
@@ -161,6 +164,10 @@
       if (p.state === "priced") {
         return pre + money(e.unitCents) + " · " + esc(p.src) + " · " + esc(p.cond) + " " + esc(p.printing || "") + (p.asOf ? " · as of " + esc(p.asOf) : "") +
           (p.stale ? " · <b>price not current</b>" : "");
+      }
+      if (p.state === "kept") {
+        return pre + money(e.unitCents) + " · last listed JustTCG / TCGplayer · " + esc(p.cond || "") + " " + esc(p.printing || "") +
+          " · a fresh quote wasn't available" + (p.reason ? " · " + esc(p.reason) : "");
       }
       if (p.pending) return pre + "<b>price pending</b> · " + esc(p.reason || "") + " · retried on the next add or rebuild";
       if (p.state === "none") return pre + "<b>no price</b> · " + esc(p.reason || "");

@@ -1,5 +1,6 @@
 """Tests for the nightly refresh (hosted/vb_hosted/nightly.py) and per-card price history (build.py). Fake data only."""
 import json
+from types import SimpleNamespace
 import os
 import sys
 import tempfile
@@ -108,6 +109,39 @@ class PriceHistory(unittest.TestCase):
         snaps = [{"date": f"2026-01-{d:02d}", "items": {"k": {"ck": "a", "u": d}}} for d in range(1, 31)]
         s = build.card_series(snaps, days=7)
         self.assertEqual((len(s["dates"]), s["cards"]["a"]), (7, list(range(24, 31))))
+
+
+class JustTcgRefresh(unittest.TestCase):
+    def test_full_refresh_ttl_is_24_hours_not_the_tcgdex_constant(self):
+        self.assertEqual(build.PRICE_TTL, 24 * 3600)
+        self.assertEqual(build.DEX_CARD_TTL, 3 * 86400)
+        ns = lambda **k: SimpleNamespace(**{"price_new_only": False, "refresh_prices": False, **k})
+        self.assertEqual(build.justtcg_cache_ttl(ns()), 24 * 3600)
+        self.assertEqual(build.justtcg_cache_ttl(ns(refresh_prices=True)), 24 * 3600)
+        self.assertFalse(build.justtcg_ignore_cache(ns()))
+        self.assertTrue(build.justtcg_ignore_cache(ns(refresh_prices=True)))
+        self.assertFalse(build.justtcg_ignore_cache(ns(price_new_only=True, refresh_prices=True)))
+        self.assertEqual(build.justtcg_cache_ttl(ns(price_new_only=True)), 3650 * 86400)
+
+    def test_load_listed_prices_uses_newest_justtcg_and_ignores_pricecharting(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p = mock.patch.object(build, "HISTORY", d.name)
+        p.start()
+        self.addCleanup(p.stop)
+        self.snap = lambda date, entries: build.save_snapshot("collection.csv", entries, date, date)
+        with mock.patch("sys.stderr"):
+            self.snap("2026-12-01", [entry("1", 100), entry("2", 50)])
+            self.snap("2026-12-02", [entry("1", 120), entry("3", 80, unverified=["mismatch"])])
+        listed = build.load_listed_prices("collection.csv")
+        # newest priced for card 1; card 2 only on day 1; card 3 was a PriceCharting fallback
+        e1 = entry("1", 0)
+        self.assertEqual(listed[e1["key"]]["u"], 120)
+        self.assertEqual(listed["1|Raw|NM"]["u"], 120)
+        e2 = entry("2", 0)
+        self.assertEqual(listed[e2["key"]]["u"], 50)
+        e3 = entry("3", 80, unverified=["mismatch"])
+        self.assertNotIn(e3["key"], listed)
 
 
 if __name__ == "__main__":

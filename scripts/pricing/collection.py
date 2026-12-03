@@ -2,11 +2,13 @@
 
 Each row (a dict built by scripts/build.py) gets an entry["price"] block saying where its price came from:
 
-    state "priced"    JustTCG / TCGplayer market price at the card's own condition and printing
-    state "fallback"  no TCGplayer price for that exact condition + printing; PriceCharting's price from the CSV is
-                      used and labelled as such (it is not condition-adjusted)
+    state "priced"    JustTCG / TCGplayer market price at the card's own condition and printing, from this build
+    state "kept"      this build got no fresh JustTCG price (empty, error, or a failed match); the last listed
+                      JustTCG / TCGplayer price from a previous snapshot is used and labelled as such
+    state "fallback"  no TCGplayer price for that exact condition + printing, and no previous JustTCG price;
+                      PriceCharting's price from the CSV is used and labelled as such (it is not condition-adjusted)
     state "skipped"   non-English card: TCGplayer is English-only; PriceCharting's price is shown, labelled
-    state "none"      no price at all (and no PriceCharting price to fall back on)
+    state "none"      no price at all (and no previous JustTCG or PriceCharting price to fall back on)
 
 Either of those two also carries pending=True when JustTCG couldn't answer right now (daily or monthly limit, outage), so
 the page can say "price pending" instead of "no price"; a later build that gets an answer clears it.
@@ -27,6 +29,8 @@ from .verify import problems
 
 NON_ENGLISH = re.compile(r"Japanese|Chinese|Korean|German|French|Italian|Spanish|Portuguese|Thai|Indonesian|Dutch|Russian", re.I)
 FALLBACK_SOURCE = "PriceCharting"
+KEPT_SOURCE = "last listed JustTCG (TCGplayer market)"
+LISTED_STATES = frozenset({"priced", "kept"})
 
 
 def card_label(e: dict) -> str:
@@ -46,7 +50,8 @@ class Coverage:
     fallback: int = 0
     skipped: int = 0
     none: int = 0
-    pending: int = 0                                       # English rows with no price only because JustTCG couldn't answer now
+    kept: int = 0                                          # English rows using the last listed JustTCG price
+    pending: int = 0                                       # English rows with no fresh price only because JustTCG couldn't answer now
     english_rows: int = 0
     missing: List[dict] = field(default_factory=list)      # English rows without a TCGplayer price: {label, cond, reason, state}
     unverified: List[dict] = field(default_factory=list)   # TCGplayer price not used: product didn't match the row {label, pid, problems}
@@ -56,20 +61,24 @@ class Coverage:
     value_cents: int = 0                                   # value after pricing (all sources)
     priced_value_cents: int = 0
     fallback_value_cents: int = 0
+    kept_value_cents: int = 0
     calls: Dict[str, object] = field(default_factory=dict)
 
     def to_json(self) -> dict:
         return {"rows": self.rows, "englishRows": self.english_rows, "priced": self.priced, "fallback": self.fallback,
-                "skipped": self.skipped, "none": self.none, "pcValueCents": self.pc_value_cents,
+                "kept": self.kept, "skipped": self.skipped, "none": self.none, "pcValueCents": self.pc_value_cents,
                 "valueCents": self.value_cents, "pricedValueCents": self.priced_value_cents,
-                "fallbackValueCents": self.fallback_value_cents, "pending": self.pending, "unverified": len(self.unverified), "source": "JustTCG (TCGplayer market), per condition"}
+                "fallbackValueCents": self.fallback_value_cents, "keptValueCents": self.kept_value_cents,
+                "pending": self.pending, "unverified": len(self.unverified), "source": "JustTCG (TCGplayer market), per condition"}
 
     def format(self) -> str:
         money = lambda c: f"${c / 100:,.2f}"
         lines = [f"Pricing coverage: {self.priced}/{self.english_rows} English rows priced at their own condition and printing "
                  f"(JustTCG / TCGplayer market)",
-                 f"  priced {self.priced} · missing {len(self.missing)} · skipped non-English {self.skipped} · total rows {self.rows}",
-                 f"  value: {money(self.value_cents)} now ({money(self.priced_value_cents)} TCGplayer + {money(self.fallback_value_cents)} "
+                 f"  priced {self.priced} · kept last listed {self.kept} · missing {len(self.missing)} · skipped non-English "
+                 f"{self.skipped} · total rows {self.rows}",
+                 f"  value: {money(self.value_cents)} now ({money(self.priced_value_cents)} TCGplayer + "
+                 f"{money(self.kept_value_cents)} last listed + {money(self.fallback_value_cents)} "
                  f"PriceCharting fallback) vs {money(self.pc_value_cents)} all PriceCharting before"]
         if self.unverified:
             lines.append(f"  Unverified ({len(self.unverified)}): the TCGplayer product didn't match the export row, so the export's price is kept:")
@@ -91,7 +100,9 @@ class Coverage:
         return "\n".join(lines)
 
 
-def price_entries(entries: List[dict], service: PricingService, tcgdex_id_for: Callable[[dict], Optional[str]]) -> Coverage:
+def price_entries(entries: List[dict], service: PricingService, tcgdex_id_for: Callable[[dict], Optional[str]],
+                  previous: Optional[dict] = None) -> Coverage:
+    """previous: optional map of collection row key or card key -> {u, pr?, t?, src} of a last listed JustTCG price."""
     cov = Coverage(rows=len(entries))
     todo: List[tuple] = []   # (entry, PriceItem)
     for e in entries:
@@ -115,7 +126,7 @@ def price_entries(entries: List[dict], service: PricingService, tcgdex_id_for: C
     for (e, _), r in zip(todo, results):
         _apply(e, r, cov)
     for e in entries:
-        _finish(e, cov)
+        _finish(e, cov, previous)
     cov.value_cents = sum(e["valueCents"] for e in entries)
     cov.calls = _calls(service)
     return cov
@@ -139,7 +150,34 @@ def _apply(e: dict, r: PriceResult, cov: Coverage) -> None:
         p["pending"] = r.pending
 
 
-def _finish(e: dict, cov: Coverage) -> None:
+def _previous_listed(e: dict, previous: Optional[dict]) -> Optional[dict]:
+    """The last listed JustTCG unit price for this row, if we have one (collection key or card key)."""
+    if not previous:
+        return None
+    p = e.get("price") or {}
+    ck = f"{e.get('pcId')}|{e.get('grade') or 'Raw'}|{p.get('cond') or ''}"
+    for k in (e.get("key"), e.get("ck"), ck):
+        it = previous.get(k) if k else None
+        if it and it.get("src") in LISTED_STATES and isinstance(it.get("u"), int):
+            return it
+    return None
+
+
+def _keep_listed(e: dict, prev: dict, cov: Coverage) -> None:
+    p = e["price"]
+    p["state"] = "kept"
+    p["src"] = KEPT_SOURCE
+    if prev.get("pr") and not p.get("printing"):
+        p["printing"] = prev["pr"]
+    if prev.get("t") and not p.get("pid"):
+        p["pid"] = prev["t"]
+    e["unitCents"] = prev["u"]
+    e["valueCents"] = prev["u"] * e["qty"]
+    cov.kept += 1
+    cov.kept_value_cents += e["valueCents"]
+
+
+def _finish(e: dict, cov: Coverage, previous: Optional[dict] = None) -> None:
     p = e["price"]
     if p.get("state") == "priced":
         cov.priced += 1
@@ -148,6 +186,12 @@ def _finish(e: dict, cov: Coverage) -> None:
             cov.flags.append(f"{card_label(e)}: price is not current ({p['reason']})")
         return
     non_english = p.get("state") == "skipped"
+    if not non_english:
+        prev = _previous_listed(e, previous)
+        if prev is not None:
+            _keep_listed(e, prev, cov)
+            cov.pending += bool(p.get("pending"))
+            return
     if e["pcUnitCents"] > 0:   # labelled last-resort fallback; the value is PriceCharting's and is never relabelled as TCGplayer
         p["state"] = "skipped" if non_english else "fallback"
         p["src"] = FALLBACK_SOURCE

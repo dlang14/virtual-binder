@@ -488,7 +488,7 @@ def dex_twin(e, pool):
             return c["id"]
     return None
 
-PRICE_TTL = 3 * 86400  # TCGdex prices refresh daily; refetch a card's price after 3 days
+DEX_CARD_TTL = 3 * 86400  # TCGdex card payloads (types, market prices): refetch after 3 days
 TCGP_VARIANTS = ["normal", "holofoil", "reverse-holofoil", "1st-edition-holofoil", "1st-edition-normal", "unlimited-holofoil", "unlimited"]
 
 def pick_price(pricing):
@@ -526,7 +526,7 @@ def completion_set(set_id):
         return None
     cards = d.get("cards", [])
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        full = list(pool.map(lambda c: dex_card(c["id"], max_age=PRICE_TTL), cards))
+        full = list(pool.map(lambda c: dex_card(c["id"], max_age=DEX_CARD_TTL), cards))
     out = []
     for c, f in zip(cards, full):
         out.append({"id": c["id"], "n": c["localId"], "name": c["name"], "img": c.get("image"),
@@ -588,6 +588,8 @@ def parse_args():
     ap.add_argument("--price-new-only", action="store_true",
                     help="never refetch a price just because the cache entry is old: only cards with no cached price are requested "
                          "(what the add-card server uses, so adding a card doesn't refresh the whole collection)")
+    ap.add_argument("--refresh-prices", action="store_true",
+                    help="refetch every JustTCG price, ignoring the price cache (used by the nightly and manual refresh)")
     ap.add_argument("--usage-file", metavar="PATH",
                     help="write this build's JustTCG requests, cards and last reported quota to PATH (JSON)")
     ap.add_argument("--max-justtcg-requests", type=int, default=30, metavar="N",
@@ -644,7 +646,7 @@ def card_series(snaps, days=SERIES_DAYS):
 def save_snapshot(csv_path, entries, date, generated):
     """Write data/history/<csv name>/<date>.json (one per day; a same-day rebuild replaces it) and
     return every snapshot summary for this CSV name, oldest first, plus the previous snapshot's rows."""
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.splitext(os.path.basename(csv_path))[0]) or "collection"
+    stem = history_stem(csv_path)
     folder = os.path.join(HISTORY, stem)
     os.makedirs(folder, exist_ok=True)
     items = {}
@@ -658,7 +660,7 @@ def save_snapshot(csv_path, entries, date, generated):
             "totalCents": sum(e["valueCents"] for e in entries), "cards": sum(e["qty"] for e in entries),
             "rows": len(entries), "items": items,
             # Where the prices came from. Older snapshots have no basis and were all PriceCharting.
-            "basis": "tcgplayer-condition" if any((e.get("price") or {}).get("state") == "priced" for e in entries) else "pricecharting"}
+            "basis": "tcgplayer-condition" if any((e.get("price") or {}).get("state") in ("priced", "kept") for e in entries) else "pricecharting"}
     with open(os.path.join(folder, f"{date}.json"), "w", encoding="utf-8") as f:
         json.dump(snap, f, separators=(",", ":"))
     snaps = []
@@ -678,6 +680,56 @@ def save_snapshot(csv_path, entries, date, generated):
             "prev": {"date": prev["date"], "items": prev["items"]} if prev else None,
             "perCard": card_series(snaps[:pos + 1])}
 
+
+def justtcg_cache_ttl(args):
+    """How long a stored JustTCG price stays reusable for an ordinary or add-card build."""
+    if getattr(args, "price_new_only", False):
+        return 3650 * 86400
+    return PRICE_TTL
+
+
+def justtcg_ignore_cache(args):
+    """Nightly and manual refresh skip cache reads so every card is refetched; successful quotes are still saved."""
+    return bool(getattr(args, "refresh_prices", False) and not getattr(args, "price_new_only", False))
+
+
+def history_stem(csv_path):
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.splitext(os.path.basename(csv_path))[0]) or "collection"
+
+
+def load_listed_prices(csv_path):
+    """Newest JustTCG-listed unit price per row key and card key, from snapshots already on disk.
+
+    'priced' is a fresh quote from that day's build; 'kept' is a previous JustTCG price carried forward.
+    PriceCharting fallbacks are ignored. Later snapshots overwrite earlier ones, including today's if a
+    refresh is run again the same day.
+    """
+    folder = os.path.join(HISTORY, history_stem(csv_path))
+    if not os.path.isdir(folder):
+        return {}
+    snaps = []
+    for name in sorted(os.listdir(folder)):
+        if re.match(r"^\d{4}-\d{2}-\d{2}\.json$", name):
+            try:
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    snaps.append(json.load(f))
+            except (ValueError, OSError):
+                continue
+    snaps.sort(key=lambda x: x.get("date") or "")
+    out = {}
+    for snap in snaps:
+        for key, it in (snap.get("items") or {}).items():
+            if not isinstance(it, dict) or it.get("src") not in ("priced", "kept"):
+                continue
+            if not isinstance(it.get("u"), int):
+                continue
+            rec = {"u": it["u"], "pr": it.get("pr"), "t": it.get("t"), "src": it["src"]}
+            out[key] = rec
+            if it.get("ck"):
+                out[it["ck"]] = rec
+    return out
+
+
 def price_rows(entries, pools, args):
     """Run the pricing service over the matched rows. Returns the Coverage report (rows are updated in place)."""
     keys = {} if args.pricecharting_only else get_keys(os.path.join(ROOT, ".env"))
@@ -692,14 +744,15 @@ def price_rows(entries, pools, args):
                           TtlCache(os.path.join(CACHE, "pricing_search.json"), 7 * 86400), max_pkmn_requests=args.max_pkmnprices_requests)
     provider = None if offline or "JUSTTCG_API_KEY" not in keys else JustTcgClient(keys["JUSTTCG_API_KEY"], args.max_justtcg_requests)
     service = PricingService(catalog, IdRegistry(os.path.join(ROOT, "data", "tcgplayer_ids.json")),
-                             TtlCache(os.path.join(CACHE, "justtcg_prices.json"), 3650 * 86400 if args.price_new_only else PRICE_TTL), provider, offline=offline,
-                             disabled_reason="price APIs turned off (--pricecharting-only)" if args.pricecharting_only else None)
+                             TtlCache(os.path.join(CACHE, "justtcg_prices.json"), justtcg_cache_ttl(args)), provider, offline=offline,
+                             disabled_reason="price APIs turned off (--pricecharting-only)" if args.pricecharting_only else None,
+                             ignore_cache=justtcg_ignore_cache(args))
 
     def tcgdex_id(e):
         pool = pools.get(e["console"], {})
         return dex_twin(e, pool) if pool.get("cfg", {}).get("lang", "en") == "en" else None
 
-    cov = price_entries(entries, service, tcgdex_id)
+    cov = price_entries(entries, service, tcgdex_id, previous=load_listed_prices(args.csv) if not args.no_history else {})
     service.save()
     if args.usage_file:
         write_usage(args.usage_file, provider)
