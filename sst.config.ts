@@ -189,7 +189,7 @@ export default $config({
     api.route("ANY /api/{proxy+}", apiFn.arn, { auth: { jwt: { authorizer: auth.id } } });
 
     // Nightly "Refresh prices" for every account; EventBridge cron is UTC: 08:00 is 3 AM EST, 4 AM EDT.
-    // NIGHTLY_SCHEDULE=off leaves it out.
+    // The builder always refetches JustTCG (--refresh-prices). NIGHTLY_SCHEDULE=off leaves it out.
     const nightly = process.env.NIGHTLY_SCHEDULE ?? "cron(0 8 * * ? *)";
     if (nightly !== "off") {
       new sst.aws.Cron("NightlyRefresh", {

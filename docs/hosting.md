@@ -13,13 +13,14 @@ The hosted site at `myvirtualbinder.com` gives each invited person their own bin
 | Secrets Manager secrets | OpenTofu (`infra/modules/secrets`) | The JustTCG and PkmnPrices API keys. Created empty; you add the values. |
 | SSM parameters under `/virtual-binder/<stage>/` | OpenTofu | Every id SST needs. |
 | HTTP API (API Gateway) with a Cognito JWT authorizer, `ApiHandler` and `Builder` Lambdas | SST (`sst.config.ts`) | The API is `hosted/vb_hosted/api.py`; the builder runs `scripts/build.py` for one user at a time. |
+| `NightlyRefresh` Cron | SST (`sst.config.ts`) | Starts a full **Refresh prices** for every account at 08:00 UTC (3 AM ET). |
 | CloudFront router, site bucket and certificate | SST | Serves the page at the domain and sends `/api/*` to the API. The site bucket is private and read through CloudFront origin access control. |
 
 The browser signs in straight against Cognito with username and password (`USER_PASSWORD_AUTH`, over HTTPS); first-time users must choose a new password. My Binders and Pokédex picks are saved to the account, so they follow you between devices. Every API call carries the Cognito access token. API Gateway checks the signature; the handler also requires an access token from this client, membership of `ADMIN` or `USER`, and `ADMIN` for `/api/admin/*`. A revoked account is refused on its next request, even with a token that hasn't expired yet.
 
 ### Limits
 
-- `USER`: 3 CSV uploads a day and 100 card adds, edits or removals a day. Counters reset at midnight UTC. **Refresh prices** is admin-only (`POST /api/refresh` answers 403); prices refresh nightly for everyone.
+- `USER`: 3 CSV uploads a day and 100 card adds, edits or removals a day. Counters reset at midnight UTC. **Refresh prices** is admin-only (`POST /api/refresh` answers 403); prices refresh nightly for everyone. A CSV upload is a full build but still uses the 24-hour JustTCG cache; add, edit and remove still price new cards only.
 - `ADMIN`: no limits.
 - Set different values with `REFRESH_DAILY_LIMIT`, `CHANGE_DAILY_LIMIT` and `FULL_MAX_JUSTTCG_REQUESTS` (JustTCG requests one refresh may spend, default 30) in the environment when you run `sst deploy`.
 - Each user's builds run one at a time, and each build caps its own price-API requests. To also cap builds across all users, set `BUILDER_RESERVED_CONCURRENCY` (for example `2`) when you run `sst deploy`. It's off by default because a new AWS account's Lambda quota (10) leaves no room to reserve any; ask AWS for a higher quota first.
@@ -42,19 +43,19 @@ After a **CSV upload** the builder keeps going past those caps until every image
 `NightlyRefresh` (an `sst.aws.Cron` in `sst.config.ts`) runs `hosted/vb_hosted/nightly.py` at 08:00 UTC: 3 AM EST, 4 AM EDT (EventBridge cron is UTC only).
 
 - It starts the same full build as **Refresh prices** for each `users/<sub>/collection.csv`, through the same per-user build lock, with the same JustTCG pacing and `FULL_MAX_JUSTTCG_REQUESTS` cap. Accounts an admin turned off are skipped. It doesn't count against `USER` daily limits.
-- If a build is running (a manual refresh or an image fill), the nightly one is queued after it. Nightly and manual **Refresh prices** always refetch JustTCG prices (they ignore the 24-hour price cache). If a card gets no fresh quote, the last listed JustTCG price is kept.
+- If a build is running (a manual refresh or an image fill), the nightly one is queued after it. Nightly and manual **Refresh prices** always refetch JustTCG prices (they ignore the 24-hour price cache). If a card gets no fresh quote, the last listed JustTCG price is kept (not $0, and not PriceCharting when a previous JustTCG price is on file).
 - The snapshot lands in `users/<sub>/history/<UTC date>.json`; a second build the same day replaces it.
 - JustTCG on the free plan: one full refresh costs about 1 request per 20 TCGplayer-priced cards (a 255-card collection is 13), so a nightly run is about 400 of the 1,000 monthly requests. The 100-a-day and 10-a-minute limits are shared by every account, so with several large collections the later ones may get "price pending" until the next night.
 - Change the time with `NIGHTLY_SCHEDULE="cron(0 9 * * ? *)"`, or leave the job out with `NIGHTLY_SCHEDULE=off`, when you run `sst deploy`.
 
 ### JustTCG usage
 
-Every build writes what it spent (`build.py --usage-file`: requests, cards, and the `_metadata` quota JustTCG sent with its last answer). The builder files it under the user and trigger (`manual`, `nightly`, `upload`, `card-change`), so the key itself is never stored:
+Every build that sent at least one request writes what it spent (`build.py --usage-file`: requests, cards, and the `_metadata` quota JustTCG sent with its last answer). A "request" is one JustTCG HTTP call (up to 20 cards on the free tier). The builder files it under the user and trigger (`manual`, `nightly`, `upload`, `card-change`). The key stays in Secrets Manager and is never stored or sent to the browser.
 
-- `shared/justtcg/quota.json`: the newest quota JustTCG reported (plan, per-minute limit, daily and monthly used / limit / remaining).
-- `shared/justtcg/runs/<YYYY-MM>.json`: one line per build that sent requests, with JustTCG's counters after it. One file per UTC month.
+- `shared/justtcg/quota.json`: the newest quota JustTCG reported (plan, per-minute limit, daily and monthly used / limit / remaining). The billing-month meter on the Admin tab (for example 66/1000) is this counter, not a sum of the app's log.
+- `shared/justtcg/runs/<YYYY-MM>.json`: one line per build that sent requests, with JustTCG's counters after it. One file per UTC month. A 0-request run (a cache-hit nightly, for example) is not logged and does not appear in the table.
 
-The **Admin** tab reads those, so viewing it costs no JustTCG request. It shows today and this billing month against the plan, with resets (daily at 00:00 UTC, shown in Eastern; monthly on the JustTCG billing date), and a table per user: today, this month, by trigger, and the last run, plus all users together and the nightly job. **Check now** makes one light call (`GET /v1/games`) for a fresh quota, at most once a minute, logged as `check`.
+The **Admin** tab reads those, so viewing it costs no JustTCG request. It shows today and this billing month against the plan, with resets (daily at 00:00 UTC, shown in Eastern; monthly on the JustTCG billing date), and a table per user: today, this month, by trigger, and the last run, plus all users together and the nightly job. **Check now** makes one light call (`GET /v1/games`) for a fresh quota, at most once a minute, logged as `check`. That call is counted as one request in the app's log; JustTCG may not increment its billing-month meter for it.
 
 Reconciling: JustTCG's monthly counter after each logged run should grow by that run's requests; any extra is shown as usage from outside the app (another script using the same key, for example). A drop in the counter marks a new billing period. "Today" compares JustTCG's daily count with what the app logged before that report.
 
@@ -154,7 +155,7 @@ aws cognito-idp admin-add-user-to-group --profile dlang-sandbox --region us-east
 
 Use `--group-name ADMIN` for another admin. An account in neither group can sign in but can't use the site. If an invite expires, run the first command again with `--message-action RESEND`. Cognito's built-in email sends at most 50 messages a day, which is plenty for invites.
 
-The **Admin** tab lists everyone with today's price refreshes and card changes against their limits (admins show **Unlimited**). Use it to revoke or restore someone. Revoking turns the account off and signs it out everywhere; their data stays until you delete it.
+The **Admin** tab lists everyone with today's uploads/refreshes and card changes against their limits (admins show **Unlimited**), plus JustTCG usage under the app's one key (see [JustTCG usage](#justtcg-usage)). Use it to revoke or restore someone. Revoking turns the account off and signs it out everywhere; their data stays until you delete it.
 
 ## Rolling out changes
 

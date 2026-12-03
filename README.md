@@ -15,7 +15,7 @@ Virtual Binder turns a [PriceCharting](https://www.pricecharting.com/) collectio
 - **Set Completion:** pick any of TCGdex's English sets to see every card in it in set-number order, which ones you own (with your value) and which you're missing, and what it would cost to finish the set. See [Set Completion](#set-completion).
 - **Add cards:** search TCGdex by name (with optional set and number), pick a printing, condition and quantity, and save the card to your collection file; it is priced and your pages update on their own. You can also edit a card's condition and quantity, or remove it, from its zoom panel. See [Add, edit and remove cards](#add-edit-and-remove-cards).
 - **Image fallbacks:** card images come from TCGdex or the Pokémon TCG API. If neither has an image, the PriceCharting product photo is used and tagged **PC photo**. If that's missing too, the pocket shows a placeholder with the card's name, set and number (Pokédex slots show official artwork). Images that fail to load fall back to the next source automatically. See [Missing images](#missing-images).
-- **Prices at each card's own condition:** English cards are priced from TCGplayer market prices (via JustTCG) at the condition in your notes column (no note = Near Mint) and the right printing. A card with no exact price shows a labelled PriceCharting price or "no price", never another condition's. See [Pricing](#pricing).
+- **Prices at each card's own condition:** English cards are priced from TCGplayer market prices (via JustTCG) at the condition in your notes column (no note = Near Mint) and the right printing. A card with no fresh exact price keeps its last listed JustTCG price when one is on file; otherwise it shows a labelled PriceCharting price or "no price", never another condition's. See [Pricing](#pricing).
 
 ## Requirements
 
@@ -121,8 +121,8 @@ It listens on this computer only, serves just the site's own `.html`, `.js` and 
 - **Starting from nothing:** a fresh clone needs no `data/collection.csv` and no built page. `serve.py` builds an empty page on first start, and your first add creates `data/collection.csv` (and `data/`). If you already have a CSV, the first start builds the page from it (a normal full build).
 - **Printing:** the menu offers the printings TCGdex lists for that card that pricing can tell apart: Normal, Holo, Reverse Holo, and their 1st Edition versions. The choice is written as the `[Reverse Holo]`-style tag in the product name, which is where the pricing step already reads a card's printing, so it is priced from the matching JustTCG printing (a Reverse Holo is never priced as the Normal card). Normal has no tag, as in a PriceCharting export, unless the card also has a Holo. Not offered, because the price sources can't identify them: stamped promos, jumbo cards, and shadowless or similar older-print variants. When TCGdex lists several 1st Edition products, the first is used.
 - **What gets written:** a new row in the PriceCharting export format (id `tcgdex:<card id>:<printing>`, `Name [Tag] #Number`, the set's name, quantity, today's date). The condition goes in the notes column the way pricing reads it: `LP`, or `LP - corner whitening` with your own text after it. A note that names a different wear level is refused, because the price would be ambiguous. Changing a quantity scales the row's PriceCharting price and cost basis so per-card amounts stay the same.
-- **Price on add:** every add, edit and remove rebuilds `binder-data.js` in the background (`build.py --price-new-only`), so the page needs no manual build. A new card costs one JustTCG request (cards already in the 24 hour price cache cost none, and a card whose price is older than that is not refetched by an add; only a normal `build.py` refreshes those). Each add-triggered build is capped at 3 JustTCG requests, so the free tier (100 a day, 1,000 a month) is never burned by adding cards. Changes that arrive during a build fold into one more build. The banner on the Add cards tab follows it and then offers **Reload to see it**; the data is a static script, so the open page can't swap it in by itself. A separate "Rebuild now" button isn't needed.
-- **Price pending:** if JustTCG can't answer (daily or monthly limit, rate limit, outage), the card is saved and shows a **price pending** chip instead of "no price". Nothing is cached for it, so the next add, edit, remove or `python3 scripts/build.py` asks again and the chip goes away once a price comes back. A rejected API key is not "pending"; it shows as no price with the reason. New cards have no PriceCharting price, so there is nothing to fall back on while a price is pending.
+- **Price on add:** every add, edit and remove rebuilds `binder-data.js` in the background (`build.py --price-new-only`), so the page needs no manual build. Only never-priced cards are looked up: a new card costs one JustTCG request; cards already in the 24-hour price cache cost none, and a card whose price is older than that is not refetched by an add. A hosted nightly or manual **Refresh prices** (or a local `build.py --refresh-prices`) refetches those. Each add-triggered build is capped at 3 JustTCG requests, so the free tier (100 a day, 1,000 a month) is never burned by adding cards. Changes that arrive during a build fold into one more build. The banner on the Add cards tab follows it and then offers **Reload to see it**; the data is a static script, so the open page can't swap it in by itself. A separate "Rebuild now" button isn't needed.
+- **Price pending:** if JustTCG can't answer (daily or monthly limit, rate limit, outage) and the card has no previous JustTCG price, it is saved and shows a **price pending** chip instead of "no price". Nothing is cached for it, so the next add, edit, remove or `python3 scripts/build.py` asks again and the chip goes away once a price comes back. A rejected API key is not "pending"; it shows as no price with the reason. On a refresh, a previous JustTCG price is kept and labelled **last listed**. A brand-new add has no PriceCharting price and nothing to fall back on while a price is pending.
 - **Set names:** a card from a set the collection already has uses that spelling. Where PriceCharting spells a set differently from TCGdex (for example "Scarlet & Violet 151" versus TCGdex's "151"), `scripts/manage/set_aliases.json` maps the TCGdex set name to the one your collection uses, so new cards join the existing set group instead of forming a new one. It's seeded with 151, Pokémon GO and the promo sets (which `build.py` groups as "Promo"); add a line when you see a duplicate set. Case, accents and punctuation don't matter, and the right-hand name must be one `build.py` can resolve (its `SET_MAP`, or the TCGdex set's own name). A set that isn't listed is written as `Pokemon <TCGdex set name>`.
 - Every change first copies the old file to `data/collection.prev.csv`, one step of undo.
 
@@ -249,14 +249,15 @@ Each English card is priced at **its own condition and printing**, not with one 
 
 **Request limits.** JustTCG's free plan allows 10 requests a minute, 100 a day and 1,000 a month. A build sends at most 9 a minute (or, once JustTCG reports your plan, its per-minute limit less one), so a long first build just takes a few minutes. A per-minute 429 waits for `Retry-After` (or a minute) and tries again, up to 3 times. A daily or monthly 429 is never retried: the rest of the build is skipped, the message says which limit was hit, and the affected cards show "price pending" until a later build. PkmnPrices (60 a minute) is held to 55 a minute, and its daily credit limit isn't retried either.
 
-**What a price can be.** Each row ends up in one of four states, shown on the card and in the zoom panel:
+**What a price can be.** Each row ends up in one of five states, shown on the card and in the zoom panel:
 
 | State | Meaning |
 | --- | --- |
 | priced | JustTCG / TCGplayer market price, USD, at the card's condition and printing |
-| PC price | no exact TCGplayer price, so PriceCharting's price from your CSV (row total ÷ quantity) is shown with a **PC price** label. It isn't adjusted for condition |
+| last listed | no fresh JustTCG quote this build, so the last listed JustTCG / TCGplayer price is kept. Prefer this over PriceCharting or $0 when a previous JustTCG price is on file |
+| PC price | no exact TCGplayer price (and no last listed JustTCG price), so PriceCharting's price from your CSV (row total ÷ quantity) is shown with a **PC price** label. It isn't adjusted for condition |
 | PC price (non-English) | Japanese, Chinese and other non-English cards aren't priced from TCGplayer; they show PriceCharting's price with the same label |
-| no price | no TCGplayer price and no PriceCharting price |
+| no price | no TCGplayer price, no last listed JustTCG price, and no PriceCharting price |
 
 PriceCharting stays only as that labelled last resort: its price is for an ungraded card of unspecified wear, so it can't stand in for a condition-specific price without saying so. The header splits the total ("N rows priced per condition · M on PriceCharting ($X)"), and `data/cards.json` keeps each row's original PriceCharting price (`pcUnitCents`) next to the new one. Nothing is ever converted from another currency, and a missing LP price never becomes the NM price.
 
@@ -273,7 +274,7 @@ PKMNPRICES_API_KEY=...
 
 - JustTCG's free tier allows 100 requests a day and 1,000 a month. A full refresh of about 250 cards is roughly 13 requests. The build stops after `--max-justtcg-requests` (default 30).
 - PkmnPrices allows 500 credits a day; each card is searched at most once (`--max-pkmnprices-requests`, default 100).
-- Prices are cached for 24 hours in `data/cache/justtcg_prices.json`, so a second ordinary build the same day makes no price requests. `--refresh-prices` (the hosted nightly and manual refresh) ignores that cache and refetches every card; if a card gets no fresh quote, the last listed JustTCG price is kept. The resolved TCGplayer id for each card is saved in `data/tcgplayer_ids.json`, so later builds make no id lookups at all.
+- Prices are cached for 24 hours in `data/cache/justtcg_prices.json`, so a second ordinary build the same day (including a hosted CSV upload) makes no price requests. `--refresh-prices` (the hosted nightly and manual refresh) ignores that cache and refetches every card; if a card gets no fresh quote, the last listed JustTCG price is kept. `--price-new-only` (add, edit and remove) still uses the cache and only looks up never-priced cards. The resolved TCGplayer id for each card is saved in `data/tcgplayer_ids.json`, so later builds make no id lookups at all.
 - `--price-cache-only` prices from the cache and makes no price requests; `--pricecharting-only` skips the price APIs entirely.
 
 **Coverage report.** Every build prints how many rows were priced, how many are missing and why, which were skipped as non-English, any notes that were assumed, and how many API calls it made.
@@ -286,22 +287,20 @@ PKMNPRICES_API_KEY=...
 
 `id` is the TCGplayer product id (the number at the end of the card's TCGplayer URL). `printing` is optional and must be one of `Normal`, `Holofoil`, `Reverse Holofoil`, `Unlimited`, `Unlimited Holofoil`, `1st Edition`, `1st Edition Holofoil`; it replaces the `[tag]` rule. Manual entries are never overwritten. Delete a card's entry from `misses` in that file to retry a failed lookup before the 7 days are up.
 
-**For a future search feature.** The pricing code lives in `scripts/pricing/` and knows nothing about the CSV:
+**Search and pricing code.** The Add cards tab searches [TCGdex](https://tcgdex.dev/) through the local server (`scripts/serve.py`) or, on the hosted site, `GET /api/catalog/search`. That path does not call JustTCG; a price is fetched later by the change build. The pricing code lives in `scripts/pricing/` and knows nothing about the CSV:
 
 - `catalog.py`: `CardCatalog.search(name, set_name, number)` returns candidate cards with TCGplayer ids; `find_tcgplayer_id(CardRef)` resolves one card.
 - `service.py`: `PricingService.price_many([PriceItem(card, condition, printing_want)])` returns a `PriceResult` for each (price, source, condition, printing, as-of date, or the reason there's none).
 - `domain.py`: `Condition`, `Printing`, `parse_condition`, `parse_variant_tag`, `select_printing` and `PriceResult`.
 - `collection.py` is the only part that touches CSV rows, and `scripts/build.py` wires it all together.
 
-A search page would call `search()`, let the person pick a card, a condition and a printing, then call `price_many()` with one item.
-
 ## Hosted version
 
-`myvirtualbinder.com` runs the same binder for invited friends, each with their own collection: sign in, upload your PriceCharting CSV from the **Account** tab, and add or edit cards as usual. It's AWS infrastructure in `infra/` (OpenTofu) plus an API, a page builder and the site in `sst.config.ts` (SST). See [docs/hosting.md](docs/hosting.md) for setup, the GoDaddy DNS steps, inviting people and limits.
+`myvirtualbinder.com` is the hosted, invite-only app (SST stage `prod`, OpenTofu infra, Cognito `ADMIN` / `USER`, no public sign-up). Each person has their own collection: sign in, upload a PriceCharting CSV from the **Account** tab, and add or edit cards as usual. My Binders, Pokédex picks and value history are saved on the account. Search is TCGdex through the API; the JustTCG key stays on the server. Design: [docs/design/aws-multi-user.md](docs/design/aws-multi-user.md). Setup, DNS, inviting people and limits: [docs/hosting.md](docs/hosting.md).
 
-Every night at 08:00 UTC (3 AM EST, 4 AM EDT) a scheduled job runs **Refresh prices** for every account with a collection, so the per-card price history gets one point a day. Details: [docs/hosting.md, Nightly refresh](docs/hosting.md#nightly-refresh).
+Every night at 08:00 UTC (3 AM ET) an SST Cron runs **Refresh prices** for every account with a collection, so the per-card price history gets one point a day. Nightly and manual refreshes always refetch JustTCG prices (they ignore the 24-hour cache). If a card gets no fresh quote, the last listed JustTCG price is kept. A CSV upload still uses the cache. Add, edit and remove still use `--price-new-only`. Details: [docs/hosting.md, Nightly refresh](docs/hosting.md#nightly-refresh).
 
-**Refresh prices** is for admins only; everyone else gets the nightly refresh. The **Admin** tab shows JustTCG usage under the app's one key: JustTCG's own daily and monthly counters (as last reported), and every request the app made per user and per trigger. Details: [docs/hosting.md, JustTCG usage](docs/hosting.md#justtcg-usage).
+**Refresh prices** is for admins only; everyone else gets the nightly refresh. The **Admin** tab shows JustTCG usage under the app's one key: JustTCG's own daily and monthly counters (as last reported), and every request the app logged per user and trigger (one HTTP call per batch of up to 20 cards; a 0-request run is not logged). Details: [docs/hosting.md, JustTCG usage](docs/hosting.md#justtcg-usage).
 
 ## Tests
 
@@ -318,7 +317,7 @@ The tests use made-up cards and make no network requests.
 - **`CERTIFICATE_VERIFY_FAILED`** during a build: Python can't verify HTTPS certificates. On macOS with Python from python.org, run **Install Certificates.command** in your `Applications/Python 3.x` folder. On Windows, Python uses the Windows certificate store, so this usually means the network intercepts HTTPS (some work or school networks do); build from another network.
 - **"keeps failing; skipping it for the rest of this build"**: the Pokémon TCG API or TCGdex is down or rate-limiting you. The build carries on with the other source, and failed lookups aren't cached, so the next build tries again.
 - **Odd characters in the build output** (such as `\u30df`) on a Windows console: that's a Japanese card name the console can't display. It doesn't affect the site. Run `$env:PYTHONUTF8=1` in PowerShell first to see the real characters.
-- **Cards show "PC price" or "no price":** the card's `[tag]`, condition or id couldn't be priced exactly; hover the label or open the card to see why, and see the build's coverage report. A missing key or an exhausted JustTCG quota shows up there too.
+- **Cards show "PC price", "last listed" or "no price":** the card's `[tag]`, condition or id couldn't be priced exactly, or a refresh kept the previous JustTCG price; hover the label or open the card to see why, and see the build's coverage report. A missing key or an exhausted JustTCG quota shows up there too.
 - **The page looks out of date:** reload with **Ctrl+Shift+R** (Windows and Linux) or **Cmd+Shift+R** (macOS).
 
 ## Direct links
