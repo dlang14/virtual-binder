@@ -36,15 +36,15 @@ html = html
   .replace('<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n' +
     `<meta http-equiv="Content-Security-Policy" content="${csp}">\n<meta name="referrer" content="strict-origin-when-cross-origin">`)
-  .replace('<link rel="stylesheet" href="themes.css">', '<link rel="stylesheet" href="themes.css">\n<link rel="stylesheet" href="hosted.css">')
+  .replace('<link rel="stylesheet" href="ui.css">', '<link rel="stylesheet" href="ui.css">\n<link rel="stylesheet" href="hosted.css">')
   .replace("<html lang=\"en\">", '<html lang="en" class="vb-locked">')
   .replace("</body>", '<script src="config.js"></script>\n<script src="hosted.js"></script>\n</body>');
-if (!html.includes("hosted.js") || !html.includes("Content-Security-Policy")) throw new Error("index.html changed shape; update web/build.mjs");
+if (!html.includes("hosted.js") || !html.includes("hosted.css") || !html.includes("Content-Security-Policy")) throw new Error("index.html changed shape; update web/build.mjs");
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, "index.html"), html);
-for (const f of ["styles.css", "themes.css", ...scripts]) copyFileSync(join(root, f), join(out, f));
+for (const f of ["styles.css", "ui.css", ...scripts]) copyFileSync(join(root, f), join(out, f));
 for (const f of ["hosted.js", "hosted.css"]) copyFileSync(join(web, f), join(out, f));
 const config = { region, clientId, cognitoEndpoint: cognito, scripts };
 writeFileSync(join(out, "config.js"), `window.VB_CONFIG = ${JSON.stringify(config)};\n`);

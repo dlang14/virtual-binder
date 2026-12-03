@@ -1,5 +1,5 @@
 // Add cards: search TCGdex, pick printing, condition and quantity, save to data/collection.csv through scripts/serve.py.
-// Also adds an edit / remove block to the card zoom panel. Needs the local server; on a plain file:// page it says so.
+// Also gives the card page its save / remove calls. Needs the local server; on a plain file:// page it says so.
 // The server prices and rebuilds the page data after each change; the banner follows that build, then offers a reload.
 (function () {
   "use strict";
@@ -41,7 +41,7 @@
   function show() { if (drawn !== up) shell(); }  // keep the search results when you come back to the tab
   function shell() {
     drawn = up;
-    view.innerHTML = '<section class="add"><h2>Add cards</h2>' +
+    view.innerHTML = '<section class="add"><h1 class="title">Add cards</h1><p class="subl">Search the card database, pick the printing, condition and quantity, and add it to your collection.</p>' +
       (up ? '<form id="addForm" class="add-form"><label>Card name<input name="q" required minlength="2" placeholder="e.g. Pikachu" autocomplete="off"></label>' +
         '<label>Set (optional)<input name="set" placeholder="e.g. Base Set" autocomplete="off"></label>' +
         '<label>Number (optional)<input name="number" placeholder="e.g. 58" autocomplete="off"></label><button type="submit">Search</button></form>' +
@@ -88,34 +88,14 @@
       .then(function () { b.disabled = false; });
   });
 
-  // ---- edit / remove, in the card zoom panel (the rows of the clicked card) ----
-  function editHTML(e) {
-    var label = "×" + e.qty + (e.folder ? " · " + esc(e.folder) : "") + (e.notes ? " · " + esc(e.notes) : "");
-    return '<div class="edit-row" data-key="' + esc(e.key) + '"><span>' + label + "</span>" +
-      (e.graded ? "<i>graded</i>" : '<select aria-label="Condition">' + condOptions((e.price || {}).cond) + "</select>") +
-      '<input type="number" aria-label="Quantity" min="1" max="999" value="' + e.qty + '"><button type="button" data-save>Save</button>' +
-      '<button type="button" data-remove class="danger">Remove</button><span class="edit-msg" role="status"></span></div>';
-  }
-  function decorate(panel, rows) {
-    if (!up) return;
-    panel.insertAdjacentHTML("beforeend", '<div class="edit"><h4>Edit your collection</h4>' + rows.map(editHTML).join("") + "</div>");
-    var box = panel.lastElementChild;
-    box.addEventListener("click", function (ev) {
-      ev.stopPropagation(); // the zoom panel closes on any click that reaches it
-      var row = ev.target.closest(".edit-row"), save = ev.target.closest("[data-save]"), rm = ev.target.closest("[data-remove]");
-      if (!row || !(save || rm)) return;
-      var msg = row.querySelector(".edit-msg"), key = encodeURIComponent(row.getAttribute("data-key")), sel = row.querySelector("select");
-      var req = rm ? (confirm("Remove this row from your collection file?") ? api("DELETE", "/api/collection/entries/" + key) : null)
-        : api("PATCH", "/api/collection/entries/" + key, { qty: parseInt(row.querySelector("input").value, 10), condition: sel && sel.value ? sel.value : undefined });
-      if (!req) return;
-      req.then(function () {
-        changed();
-        row.innerHTML = "<span>" + (rm ? "Removed." : "Saved.") + " The page data is updating; reload in a moment to see it.</span>";
-      }).catch(function (e) { msg.textContent = e.message; });
-    });
-  }
+  // ---- edit / remove, used by the card page (card.js) ----
+  function patch(key, body) { return api("PATCH", "/api/collection/entries/" + encodeURIComponent(key), body).then(function (r) { changed(); return r; }); }
+  function remove(key) { return api("DELETE", "/api/collection/entries/" + encodeURIComponent(key)).then(function (r) { changed(); return r; }); }
 
-  VB.manage = { decorate: decorate };
+  VB.manage = { up: function () { return up; }, save: patch, remove: remove };
   VB.registerTab("add", "addView", show, "add");
-  api("GET", "/api/health").then(function () { up = true; }).catch(function () {}).then(function () { if (!view.hidden) show(); });
+  api("GET", "/api/health").then(function () { up = true; }).catch(function () {}).then(function () {
+    if (!view.hidden) show();
+    if (up && VB.cardRender && !$("cardView").hidden) VB.cardRender();  // the card page drew before we knew editing works
+  });
 })();

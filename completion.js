@@ -116,7 +116,7 @@
   function ensureShell() {
     if (shell) return;
     shell = true;
-    $("completionView").innerHTML = '<section class="set"><div class="set-head"><h2>Set Completion</h2><span class="meta">Pick any set to see every card in it and which ones you own.</span></div>' +
+    $("completionView").innerHTML = '<section class="set"><div class="phead"><div><h1 class="title">Set completion</h1><p class="subl">Pick any set to see every card in it and which ones you own.</p></div></div>' +
       '<div class="spick"><input id="setSearch" type="search" placeholder="Search ' + SETS.length + ' sets: name, id or series…" autocomplete="off" aria-label="Find a set"><div id="setOpts"></div></div><div id="cbody"></div></section>';
   }
   function progress() {

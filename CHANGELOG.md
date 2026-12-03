@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New look: a sidebar (Home, Binders, Pokédex, Value, Set completion, **+ Add cards**) on a light gray page; the Theme menu is gone.
+- Home: card, set and value totals, binders to pick up, recently added cards and Pokédex progress by region.
+- Binders: each set is a binder (plus All cards, the Pokédex regions and your own binders), shown as two 4×4 pages with a page slider, **Show missing** and search.
+- Card page: market price at your condition, change since the last snapshot, edit or remove your copies, its Pokédex slot and binders, and your other cards of that Pokémon.
+- Pokédex: region spines and **Find a Pokémon or #**. Value: 1W / 1M / All, most valuable binders, biggest moves and top cards.
+
 - Nightly and manual **Refresh prices** always refetch JustTCG prices (they no longer reuse the 24-hour cache).
 - If a refresh gets no fresh quote for a card, the last listed JustTCG price is kept (not $0, and not a PriceCharting fallback when a previous TCGplayer price is on file).
 - Fix: a TCGdex cache constant no longer overwrote the 24-hour JustTCG price TTL, which had made nightly refreshes skip refetching for three days.

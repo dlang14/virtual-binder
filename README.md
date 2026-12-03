@@ -4,16 +4,18 @@ Virtual Binder turns a [PriceCharting](https://www.pricecharting.com/) collectio
 
 ## Features
 
-- **Set binder:** your cards in 3×3 binder pages, grouped by set in release order. Each pocket shows the card image, variant, condition, quantity and price. You can filter by set, sort by set order or value, and search. A **Show missing cards** toggle fills in the cards from a set you don't own as faded placeholders.
-- **Region Pokédex tabs:** one 4×4 binder per region, from Kanto to Paldea (National Dex #1–1025), in dex order.
+- **Home:** your card count, set count and total value, a row of binders to pick up, the cards you added last, and Pokédex progress by region.
+- **Binders:** every set you own cards from is a binder, plus **All cards** (the whole collection), the Pokédex regions and your own binders. A set binder shows two 4×4 pages at a time with a page slider; each pocket shows the card and its price, and **Show missing** fills in the cards you don't own as gray slots (tap one for its TCGdex price). Sort by card number, value or recently added, and search inside the binder.
+- **Card page:** click a card for its market price at your condition, the change since the last snapshot, your copies (condition and quantity), its Pokédex slot and binders, and your other cards of that Pokémon.
+- **Pokédex:** one 4×4 binder per region, picked from colored spines, from Kanto to Paldea (National Dex #1–1025), in dex order.
   - Each species shows your most valuable card of that Pokémon from any set.
   - Species you don't have appear as grayed-out official artwork.
-  - Each region shows "X / N collected", a progress bar and a value total. An "All regions" summary adds them up.
+  - Each spine shows "X/N collected". **Find a Pokémon or #** jumps to its slot.
 - **Swap the card in a slot:** click a Pokédex slot to see every card you own of that species, then choose **Use this card**. You can also cycle with the ‹ › arrows. Your choices are pinned, saved in the browser, and can be exported or imported as `picks.json`.
 - **My Binders:** make your own binders, like "Eeveelutions", "Charizards" or "Fire types". See [My Binders](#my-binders).
 - **Value over time:** every build saves a snapshot of your collection's value, so the Value tab can chart it and list your biggest gainers and losers since the last export. PriceCharting doesn't keep that history for you. See [Value over time](#value-over-time).
 - **Set Completion:** pick any of TCGdex's English sets to see every card in it in set-number order, which ones you own (with your value) and which you're missing, and what it would cost to finish the set. See [Set Completion](#set-completion).
-- **Add cards:** search TCGdex by name (with optional set and number), pick a printing, condition and quantity, and save the card to your collection file; it is priced and your pages update on their own. You can also edit a card's condition and quantity, or remove it, from its zoom panel. See [Add, edit and remove cards](#add-edit-and-remove-cards).
+- **Add cards:** search TCGdex by name (with optional set and number), pick a printing, condition and quantity, and save the card to your collection file; it is priced and your pages update on their own. You can also edit a card's condition and quantity, or remove it, on its card page. See [Add, edit and remove cards](#add-edit-and-remove-cards).
 - **Image fallbacks:** card images come from TCGdex or the Pokémon TCG API. If neither has an image, the PriceCharting product photo is used and tagged **PC photo**. If that's missing too, the pocket shows a placeholder with the card's name, set and number (Pokédex slots show official artwork). Images that fail to load fall back to the next source automatically. See [Missing images](#missing-images).
 - **Prices at each card's own condition:** English cards are priced from TCGplayer market prices (via JustTCG) at the condition in your notes column (no note = Near Mint) and the right printing. A card with no fresh exact price keeps its last listed JustTCG price when one is on file; otherwise it shows a labelled PriceCharting price or "no price", never another condition's. See [Pricing](#pricing).
 
@@ -117,7 +119,7 @@ python3 scripts/serve.py            # then open http://127.0.0.1:8123
 It listens on this computer only, serves just the site's own `.html`, `.js` and `.css` files (never your CSV or cache), and edits `data/collection.csv` (or `--csv path`).
 
 - **Add cards** tab: search by name, optionally narrowed by set and number (the set filter is applied by TCGdex). Each result shows the image, set, number and rarity. Choose a printing, a condition (NM, LP, MP, HP, DMG), a quantity and optional notes, then **Add**.
-- **Edit or remove:** click a card in the Set binder. The zoom panel has a row per owned stack with the condition, quantity, **Save** and **Remove**.
+- **Edit or remove:** open a card from any binder. **Your copy** has a row per owned stack with the condition, quantity, **Save** and **Remove**.
 - **Starting from nothing:** a fresh clone needs no `data/collection.csv` and no built page. `serve.py` builds an empty page on first start, and your first add creates `data/collection.csv` (and `data/`). If you already have a CSV, the first start builds the page from it (a normal full build).
 - **Printing:** the menu offers the printings TCGdex lists for that card that pricing can tell apart: Normal, Holo, Reverse Holo, and their 1st Edition versions. The choice is written as the `[Reverse Holo]`-style tag in the product name, which is where the pricing step already reads a card's printing, so it is priced from the matching JustTCG printing (a Reverse Holo is never priced as the Normal card). Normal has no tag, as in a PriceCharting export, unless the card also has a Holo. Not offered, because the price sources can't identify them: stamped promos, jumbo cards, and shadowless or similar older-print variants. When TCGdex lists several 1st Edition products, the first is used.
 - **What gets written:** a new row in the PriceCharting export format (id `tcgdex:<card id>:<printing>`, `Name [Tag] #Number`, the set's name, quantity, today's date). The condition goes in the notes column the way pricing reads it: `LP`, or `LP - corner whitening` with your own text after it. A note that names a different wear level is refused, because the price would be ambiguous. Changing a quantity scales the row's PriceCharting price and cost basis so per-card amounts stay the same.
@@ -126,34 +128,15 @@ It listens on this computer only, serves just the site's own `.html`, `.js` and 
 - **Set names:** a card from a set the collection already has uses that spelling. Where PriceCharting spells a set differently from TCGdex (for example "Scarlet & Violet 151" versus TCGdex's "151"), `scripts/manage/set_aliases.json` maps the TCGdex set name to the one your collection uses, so new cards join the existing set group instead of forming a new one. It's seeded with 151, Pokémon GO and the promo sets (which `build.py` groups as "Promo"); add a line when you see a duplicate set. Case, accents and punctuation don't matter, and the right-hand name must be one `build.py` can resolve (its `SET_MAP`, or the TCGdex set's own name). A set that isn't listed is written as `Pokemon <TCGdex set name>`.
 - Every change first copies the old file to `data/collection.prev.csv`, one step of undo.
 
-## Themes
+## Look
 
-Pick a look from the **Theme** menu at the top right of every tab. Your choice is saved in the browser (in Safari on a local file it lasts until you close the page). Themes only change colors and fonts; card images are never recolored, and missing Pokédex cards stay grayed out in every theme.
-
-- **Original**: the default dark-blue binder.
-- **Auto**: follows your system's light or dark setting (Classic binder or Dark mode).
-- **Classic binder**: brown leather cover with cream pages.
-- **Dark mode**: near-black and neutral gray.
-- **Holo foil shimmer**: a slow rainbow sheen over your cards. It stays still if your system has reduced motion turned on.
-- **Night Sky / Galaxy**: starfield with purple and blue nebula.
-- **Trainer Card poster**: bright white, blue and yellow.
-- **High contrast**: black, white and yellow for maximum legibility.
-
-## Saved picks
-
-- **Automatic:** picks are saved in the browser's `localStorage`, keyed by National Dex number and a stable row key. The row key is built from the PriceCharting id plus the row's details, so picks survive reloads, rebuilds and new exports.
-  - If you no longer own the picked card, the slot quietly goes back to your most valuable copy.
-  - Chrome, Edge and Firefox keep `localStorage` for local `file://` pages.
-  - Safari usually blocks storage for local files. The page shows a note when that happens, and picks only last until you close the page.
-- **Export / Import picks:** use the buttons in any region header. Export downloads `picks.json`, covering every region, and Import loads one back. Use this to move picks between browsers.
-- **Hosted site:** picks are saved to your account instead, so they follow you to other devices.
-- **Permanent:** save an exported file as `data/picks.json` and rebuild. Those picks become the defaults in every browser. A choice made in a browser still takes priority.
+One look: a gray page with a sidebar (Home, Binders, Pokédex, Value, Set completion and **+ Add cards**), white panels, and binders in color. Set binders take their color in set order; Pokédex regions have fixed colors. The earlier Theme menu was removed. Card images are never recolored.
 
 ## My Binders
 
-The **My Binders** tab is for binders you lay out yourself.
+Your own binders are listed first on the **Binders** page; **+ New binder** or a preset makes one.
 
-- **Create, rename and delete** binders from the bar at the top. Start empty, or start from a preset: Eeveelutions, Charizards, Pikachus, Kanto starters, or Fire types.
+- **Create, rename and delete** binders from the Binders page and the binder's header. Start empty, or start from a preset: Eeveelutions, Charizards, Pikachus, Kanto starters, or Fire types.
 - **Page layout:** choose 3×3 or 4×4 per binder. Switching keeps the cards in order and re-flows them onto the new page size. **Add page** adds an empty page; each page has a **delete page** link. **Close gaps** moves cards up to fill empty pockets.
 - **Card tray:** the panel on the right lists every card you own (one per CSV row). Filter it by name, set and Pokémon type, sort it, and hide the cards that are already in the binder. Switch the tray to **Unowned species** to place grayed-out artwork for Pokémon you don't have yet.
 - **Placing cards:**
@@ -202,7 +185,7 @@ Prices are only ever the ones each build got from its sources (see [Pricing](#pr
 
 ### Price history per card
 
-Each snapshot item also keeps a card key (PriceCharting id, grade and wear), the TCGplayer id and printing, the price source and whether the match was verified. The build sends the last 90 days of each card's price to the page; the card zoom panel shows a sparkline, the range, and the change over 1, 7 and 30 days once there are two or more days. Rows still pair up when a folder or quantity changes, because the card key doesn't include them. Snapshots from before this change have no card key and aren't in the per-card history.
+Each snapshot item also keeps a card key (PriceCharting id, grade and wear), the TCGplayer id and printing, the price source and whether the match was verified. The build sends the last 90 days of each card's price to the page; the card page shows a price chart, the range, and the change over 1, 7 and 30 days once there are two or more days. Rows still pair up when a folder or quantity changes, because the card key doesn't include them. Snapshots from before this change have no card key and aren't in the per-card history.
 
 ## Set Completion
 
@@ -249,7 +232,7 @@ Each English card is priced at **its own condition and printing**, not with one 
 
 **Request limits.** JustTCG's free plan allows 10 requests a minute, 100 a day and 1,000 a month. A build sends at most 9 a minute (or, once JustTCG reports your plan, its per-minute limit less one), so a long first build just takes a few minutes. A per-minute 429 waits for `Retry-After` (or a minute) and tries again, up to 3 times. A daily or monthly 429 is never retried: the rest of the build is skipped, the message says which limit was hit, and the affected cards show "price pending" until a later build. PkmnPrices (60 a minute) is held to 55 a minute, and its daily credit limit isn't retried either.
 
-**What a price can be.** Each row ends up in one of five states, shown on the card and in the zoom panel:
+**What a price can be.** Each row ends up in one of five states, shown on the card and on its card page:
 
 | State | Meaning |
 | --- | --- |
@@ -342,18 +325,19 @@ PriceCharting's data is licensed for personal use, so **don't publish your gener
 
 ```
 index.html          the page
-app.js              rendering: set binder, Pokédex tabs, picks, image fallbacks, tab switching
-binders.js          My Binders tab
+app.js              set binders, Pokédex, picks, image fallbacks, open-binder pages, routes (#home, #binder/<set>, #card/<key>, ...)
+home.js             Home and the Binders list
+card.js             card page
+binders.js          your own binders (drag-and-drop editor)
 value.js            Value tab (value over time)
 completion.js       Set Completion tab
-styles.css          binder look
-themes.css          theme colors (Theme menu)
-themes.js           Theme menu and saved choice
+styles.css          base component styles
+ui.css              the sidebar look; re-colors the components in styles.css
 scripts/build.py    CSV -> binder-data.js (Python standard library only)
 scripts/imagefill.py  images for cards matched without one, remembered in data/cache/images.json
 scripts/serve.py    local server: the page, the add / edit / remove API, and the rebuild after each change
 scripts/manage/     collection CSV store, the search / add / edit / remove service (no HTTP; an API can wrap it later), set_aliases.json, background rebuild
-add.js              Add cards tab and the edit / remove panel
+add.js              Add cards tab and the card page's save / remove calls
 scripts/pricing/    per-condition pricing: card catalog, pricing service, JustTCG client (see Pricing)
 tests/              unit tests (python3 -m unittest discover -s tests)
 data/sample-collection.csv   made-up example rows to try the site
