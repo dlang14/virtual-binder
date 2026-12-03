@@ -47,7 +47,7 @@ html.vb-locked body > :not(#vbAuth) { display: none !important; }
 #accountView[hidden], #adminView[hidden] { display: none; }
 
 /* ---- phones: safe areas, a scrolling tab bar, 44px touch targets, nothing wider than the screen ---- */
-html, body { max-width: 100%; overflow-x: hidden; }
+html, body { max-width: 100%; overflow-x: hidden; overflow-x: clip; }
 img { max-width: 100%; }
 .cover { padding-top: max(28px, env(safe-area-inset-top)); }
 .cover, .controls, main, .unmatched, .foot { padding-left: max(24px, env(safe-area-inset-left)); padding-right: max(24px, env(safe-area-inset-right)); }
