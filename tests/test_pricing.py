@@ -403,6 +403,19 @@ class ServiceFlow(unittest.TestCase):
         r, = svc.price_many([self.item()])
         self.assertEqual((r.status, r.reason, cat.lookups), (Status.NO_PRICE, "off", 0))
 
+    def test_an_empty_answer_does_not_overwrite_a_cached_price(self):
+        svc, _ = self.make(FakeJustTcg())
+        svc.price_many([self.item()])
+        svc.save()
+        self.assertIsNotNone(svc.cache.get("100|NM"))
+        svc2, _ = self.make(FakeJustTcg(missing=("100",)))
+        svc2.ignore_cache = True
+        r, = svc2.price_many([self.item()])
+        self.assertFalse(r.priced)
+        svc2.save()
+        svc3, _ = self.make(FakeJustTcg())
+        self.assertIsNotNone(svc3.cache.get("100|NM"))
+
 
 def entry(name, console="Pokemon Test Set", number="1", variant=None, notes="", qty=1, total=1000, pc_id="1"):
     return {"pcId": pc_id, "product": name, "console": console, "name": name, "variant": variant, "number": number,
@@ -483,6 +496,45 @@ class CollectionAdapter(unittest.TestCase):
         rows = [entry("Nobodymon", total=0)]
         cov = price_entries(rows, self.service(), lambda e: None)
         self.assertEqual((rows[0]["price"]["state"], rows[0]["unitCents"], cov.none), ("none", 0, 1))
+
+    def test_missing_justtcg_price_keeps_the_last_listed_price(self):
+        rows = [entry("Nobodymon", qty=2, total=1000, pc_id="9")]
+        rows[0]["key"] = "row-9"
+        rows[0]["grade"] = "Raw"
+        prev = {"row-9": {"u": 250, "src": "priced", "pr": "Holofoil", "t": "111"}}
+        cov = price_entries(rows, self.service(), lambda e: None, previous=prev)
+        self.assertEqual((rows[0]["price"]["state"], rows[0]["price"]["src"], rows[0]["unitCents"], rows[0]["valueCents"]),
+                         ("kept", "last listed JustTCG (TCGplayer market)", 250, 500))
+        self.assertEqual(rows[0]["price"]["printing"], "Holofoil")
+        self.assertEqual((cov.kept, cov.kept_value_cents, cov.fallback, cov.none, cov.priced), (1, 500, 0, 0, 0))
+        self.assertIn("kept last listed", cov.format())
+
+    def test_a_fresh_price_wins_over_the_last_listed(self):
+        rows = [entry("Testmon", qty=1, total=50, pc_id="1")]
+        rows[0]["key"] = "r1"
+        cov = price_entries(rows, self.service(), lambda e: None, previous={"r1": {"u": 9999, "src": "priced"}})
+        self.assertEqual(rows[0]["price"]["state"], "priced")
+        self.assertNotEqual(rows[0]["unitCents"], 9999)
+        self.assertEqual(cov.kept, 0)
+
+    def test_provider_error_keeps_the_last_listed_price_not_zero(self):
+        rows = [entry("Testmon", total=0, pc_id="1")]
+        rows[0]["key"] = "r1"
+        svc = PricingService(FakeCatalog({"Testmon": "100"}), IdRegistry(os.path.join(self.dir.name, "i.json")),
+                             TtlCache(os.path.join(self.dir.name, "p.json"), 3600),
+                             JustTcgClient("k", request=FakeJustTcg(fail=500), pace=0, sleep=lambda s: None))
+        cov = price_entries(rows, svc, lambda e: None, previous={"r1": {"u": 321, "src": "priced"}})
+        self.assertEqual((rows[0]["price"]["state"], rows[0]["unitCents"], rows[0]["valueCents"]), ("kept", 321, 321))
+        self.assertTrue(rows[0]["price"].get("pending"))
+        self.assertEqual(cov.none, 0)
+
+    def test_previous_pricecharting_fallback_is_not_reused_as_justtcg(self):
+        rows = [entry("Nobodymon", total=800, pc_id="9")]
+        rows[0]["key"] = "r"
+        cov = price_entries(rows, self.service(), lambda e: None, previous={"r": {"u": 400, "src": "fallback"}})
+        self.assertEqual((rows[0]["price"]["state"], rows[0]["price"]["src"], rows[0]["unitCents"]),
+                         ("fallback", "PriceCharting", 800))
+        self.assertEqual(cov.kept, 0)
 
 
 class FakeFetch:

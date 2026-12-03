@@ -530,6 +530,7 @@ class PageBuilder(unittest.TestCase):
 
     def test_a_full_build_of_an_uploaded_collection(self):
         self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+        self.table.build_set_trigger("u1", "upload")
         [r] = self.start("u1", "full")
         self.assertEqual((r["ok"], r["mode"]), (True, "full"))
         call = self.run.calls[0]
@@ -539,6 +540,7 @@ class PageBuilder(unittest.TestCase):
         self.assertEqual(call.args[call.args.index("--fill-seconds") + 1], "150")
         self.assertEqual(call.args[call.args.index("--max-justtcg-requests") + 1], "30")
         self.assertNotIn("--price-new-only", call.args)
+        self.assertNotIn("--refresh-prices", call.args)
         self.assertIn(b"BINDER_DATA", self.objects.get(keys.view("u1")).data)
         self.assertEqual(self.objects.keys(keys.history("u1")), ["users/u1/history/2026-11-17.json"])
         self.assertEqual(self.table.build_status("u1")["state"], "idle")
@@ -548,9 +550,20 @@ class PageBuilder(unittest.TestCase):
         self.start("u1", "change")
         args = self.run.calls[0].args
         self.assertIn("--price-new-only", args)
+        self.assertNotIn("--refresh-prices", args)
         self.assertEqual(args[args.index("--max-justtcg-requests") + 1], "3")
         self.assertIn("--no-pc-photos", args)
         self.assertEqual(args[args.index("--fill-images") + 1], "0")   # images found earlier only
+
+    def test_nightly_and_manual_full_builds_always_refetch_prices(self):
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+        for trigger in ("nightly", "manual"):
+            self.run.calls.clear()
+            self.table.build_set_trigger("u1", trigger)
+            self.start("u1", "full")
+            args = self.run.calls[0].args
+            self.assertIn("--refresh-prices", args, trigger)
+            self.assertNotIn("--price-new-only", args)
 
     def test_found_images_are_kept_per_user_for_the_next_build(self):
         self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")

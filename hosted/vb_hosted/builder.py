@@ -124,10 +124,15 @@ class Builder:
         started = time.time()
         csv_path = os.path.join(self.data, "collection.csv")
         flags = ["--sets", "none"]
+        trigger = {"change": "card-change", "images": "image-fill"}.get(mode) or self.table.build_status(sub).get("trigger") or "manual"
         if mode == "images":
             flags += [*IMAGE_FLAGS, "--fill-seconds", str(IMAGE_CHUNK)]
+        elif mode == "change":
+            flags += CHANGE_FLAGS
         else:
-            flags += CHANGE_FLAGS if mode == "change" else ["--max-justtcg-requests", str(self.s.full_max_justtcg), *FULL_IMAGE_FLAGS]
+            flags += ["--max-justtcg-requests", str(self.s.full_max_justtcg), *FULL_IMAGE_FLAGS]
+            if trigger in ("nightly", "manual"):
+                flags.append("--refresh-prices")
         blob = self.objects.get(keys.collection(sub))
         with open(csv_path, "wb") as f:
             f.write(blob.data if blob else HEADER.encode())
@@ -150,7 +155,6 @@ class Builder:
         if os.path.exists(usage_file):
             os.remove(usage_file)
         flags += ["--usage-file", usage_file]
-        trigger = {"change": "card-change", "images": "image-fill"}.get(mode) or self.table.build_status(sub).get("trigger") or "manual"
         p = self.run([sys.executable, os.path.join(self.root, "scripts", "build.py"), csv_path, *flags], cwd=self.root,
                      env=self._env(), capture_output=True, text=True, timeout=840 if mode != "images" else IMAGE_CHUNK + IMAGE_MARGIN - 30)
         out = (p.stdout or "") + (p.stderr or "")
