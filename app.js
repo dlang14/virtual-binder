@@ -109,16 +109,30 @@
   var setPos = {}; D.sets.forEach(function (s, i) { setPos[s.key] = i; });
   pockets.forEach(function (p) { p.added = p.rows.reduce(function (a, r) { return (r.dateEntered || "") > a ? r.dateEntered : a; }, ""); });
   function coverOf(list) { var best = null; list.forEach(function (p) { if (p.images && p.images.length && (!best || p.unitCents > best.unitCents)) best = p; }); return best ? best.images : null; }
+  var ART = window.VB_SET_ART || {};
+  // A set's cover is its sealed product, else its logo; never a card you own.
+  function setArt(s) {
+    var a = ART[s.key]; if (a) return { src: a.img, alt: s.name + " " + a.kind, kind: "product" };
+    var id = s.completeList && s.completeList[0] && s.completeList[0].id;
+    return id ? { src: "https://images.pokemontcg.io/" + id.replace(/-[^-]+$/, "") + "/logo.png", alt: s.name + " logo", kind: "logo" } : null;
+  }
+  function artHTML(a) { return '<img class="art-img" src="' + esc(a.src) + '" alt="' + esc(a.alt) + '" loading="lazy" referrerpolicy="no-referrer">'; }
+  document.addEventListener("error", function (ev) {
+    var im = ev.target; if (!im || !im.classList || !im.classList.contains("art-img")) return;
+    im.parentNode.classList.add("noart"); im.remove();
+  }, true);
   function setSummary(s) {
     var mine = pockets.filter(function (p) { return p.set === s.key; }), slots = {}, val = 0, qty = 0;
     mine.forEach(function (p) { if (p.slot in s.slotIndex) slots[p.slot] = 1; val += p.valueCents; qty += p.qty; });
     var have = Object.keys(slots).length, total = s.completeList ? s.completeList.length : 0;
     return { id: "set:" + s.key, kind: "set", key: s.key, name: s.name, color: colorFor(s.key), go: "binder/" + s.key, have: have, total: total,
-      valueCents: val, cards: qty, pct: total ? have / total : 1, cover: coverOf(mine), added: mine.reduce(function (a, p) { return p.added > a ? p.added : a; }, ""),
+      valueCents: val, cards: qty, pct: total ? have / total : 1, art: setArt(s), added: mine.reduce(function (a, p) { return p.added > a ? p.added : a; }, ""),
       line: total ? have + " of " + total + " · " + money(val) : qty + " card" + (qty === 1 ? "" : "s") + " you own · " + money(val) };
   }
   function allSummary() {
-    return { id: "all", kind: "all", name: "All cards", color: "#16181D", go: "binder/all", cards: T.cards, valueCents: T.valueCents, pct: 1, cover: coverOf(pockets),
+    var arts = D.sets.map(setSummary).filter(function (b) { return b.art && b.art.kind === "product"; })
+      .sort(function (a, b) { return b.valueCents - a.valueCents; }).slice(0, 3).map(function (b) { return b.art; });
+    return { id: "all", kind: "all", name: "All cards", color: "#16181D", go: "binder/all", cards: T.cards, valueCents: T.valueCents, pct: 1, arts: arts, cover: arts.length ? null : coverOf(pockets),
       line: T.cards.toLocaleString("en-US") + " cards · " + money(T.valueCents) };
   }
   function searchPill(id, ph, val) {
@@ -245,7 +259,7 @@
     if (bstate.id !== "all" && !setsByKey[bstate.id]) bstate.id = "all";
     var s = curSet(), sum = s ? setSummary(s) : allSummary();
     $("binder").innerHTML = '<nav class="crumb"><a href="#binders" data-go="binders">Binders</a><span>/</span><b>' + esc(sum.name) + "</b></nav>" +
-      '<div class="bhead"><div class="bh-l"><span class="bthumb" style="--bc:' + sum.color + '">' + (sum.cover ? '<img src="' + esc(sum.cover[0].thumb || sum.cover[0].img) + '" alt="">' : "") + "</span>" +
+      '<div class="bhead"><div class="bh-l"><span class="bthumb" style="--bc:' + sum.color + '">' + (sum.art || (sum.arts && sum.arts[0]) ? artHTML(sum.art || sum.arts[0]) : sum.cover ? '<img src="' + esc(sum.cover[0].thumb || sum.cover[0].img) + '" alt="">' : "") + "</span>" +
       '<div><h1 class="title">' + esc(sum.name) + '</h1><p class="subl" id="bSub"></p></div></div>' +
       '<div class="bh-r">' + searchPill("bFind", "Find in binder", bstate.q) +
       '<label class="selpill"><span>Sort</span><select id="bSort">' + SORTS.map(function (o) { return '<option value="' + o[0] + '"' + (bstate.sort === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>" +
@@ -391,11 +405,16 @@
   }
   var dexAt = 0, flashDex = null;
   function totalGot() { return DEX.filter(function (k) { return k.cards.length; }).length; }
+  function ringHTML(got, n) {
+    var c = 2 * Math.PI * 20, on = n ? Math.min(1, got / n) * c : 0;
+    return '<span class="ring" role="img" aria-label="' + got + " of " + n + ' species"><svg viewBox="0 0 48 48" aria-hidden="true"><circle class="rt" cx="24" cy="24" r="20"/>' +
+      (got ? '<circle class="rp" cx="24" cy="24" r="20" stroke-dasharray="' + on.toFixed(2) + " " + c.toFixed(2) + '"/>' : "") + "</svg><b>" + got + "<i>/" + n + "</i></b></span>";
+  }
   function spinesHTML() {
     return '<div class="spines" role="tablist" aria-label="Region">' + REG.map(function (r) {
       var s = regionStats(r), on = r === curReg;
       return '<button type="button" role="tab" class="spine' + (on ? " on" : "") + '" aria-selected="' + on + '" data-region="' + r.key + '" style="--rc:' + (REGION_COLORS[r.key] || "#3A3F47") + '" title="' +
-        esc(r.name + " · " + pad3(r.start) + "–" + pad3(r.end) + (r.note ? " · " + r.note : "")) + '"><span class="holes"><i></i><i></i></span><span class="sn">' + esc(r.name) + '</span><span class="sc">' + s.got + "/" + s.n + "</span></button>";
+        esc(r.name + " · " + pad3(r.start) + "–" + pad3(r.end) + (r.note ? " · " + r.note : "")) + '"><span class="holes"><i></i><i></i></span><span class="sn">' + esc(r.name) + "</span>" + ringHTML(s.got, s.n) + "</button>";
     }).join("") + '</div><div class="shelf"></div>';
   }
   function regionBody(r) {
@@ -612,7 +631,7 @@
     capHTML: capHTML, chip: chip, gradeChip: gradeChip, priceChips: priceChips, priceDetail: priceDetail, WEAR: WEAR,
     D: D, $: $, money: money, esc: esc, numKey: numKey, imgTag: imgTag, placeholder: placeholder, addImages: addImages, pcCls: pcCls, firstSrc: firstSrc, setZoomImg: setZoomImg,
     DEX: DEX, REG: REG, byEntryKey: byEntryKey, byPcId: byPcId, setsByKey: setsByKey, showTab: showTab, go: go,
-    pockets: pockets, pocketByKey: byKey, colorFor: colorFor, REGION_COLORS: REGION_COLORS, setSummary: setSummary, allSummary: allSummary, dexSummaries: dexSummaries, totalGot: totalGot,
+    pockets: pockets, pocketByKey: byKey, colorFor: colorFor, REGION_COLORS: REGION_COLORS, setSummary: setSummary, allSummary: allSummary, artHTML: artHTML, dexSummaries: dexSummaries, totalGot: totalGot,
     dexFace: function (d) { var k = DEX[d - 1]; return k && k.cards.length ? resolve(k).idx : null; }, dexJump: dexJump, pad3: pad3,
     openBinder: openBinder, searchPill: searchPill, spreadHTML: spreadHTML, chunkPages: chunkPages, bindPager: bindPager, clampAt: clampAt, perSpread: perSpread,
     lineChart: lineChart, fmtDate: fmtDate,

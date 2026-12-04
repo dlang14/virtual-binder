@@ -43,9 +43,13 @@ if (!html.includes("hosted.js") || !html.includes("hosted.css") || !html.include
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
-writeFileSync(join(out, "index.html"), html);
 for (const f of ["styles.css", "ui.css", ...scripts]) copyFileSync(join(root, f), join(out, f));
 for (const f of ["hosted.js", "hosted.css"]) copyFileSync(join(web, f), join(out, f));
-const config = { region, clientId, cognitoEndpoint: cognito, scripts };
+// Assets are served immutable under stable names, so every reference carries a content hash.
+const v = (f) => `${f}?v=${createHash("sha256").update(readFileSync(join(out, f))).digest("hex").slice(0, 10)}`;
+const config = { region, clientId, cognitoEndpoint: cognito, scripts: scripts.map(v) };
 writeFileSync(join(out, "config.js"), `window.VB_CONFIG = ${JSON.stringify(config)};\n`);
+html = html.replace(/(href|src)="([\w.-]+\.(?:css|js))"/g, (m, a, f) => `${a}="${v(f)}"`);
+if (/(href|src)="[\w.-]+\.(css|js)"/.test(html)) throw new Error("an asset in index.html has no version");
+writeFileSync(join(out, "index.html"), html);
 console.log(`web/dist: ${scripts.length} app scripts, client ${clientId.slice(0, 4)}…`);

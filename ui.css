@@ -149,6 +149,7 @@ button{font-family:inherit}
 .bthumb{position:relative;flex:none;width:52px;height:64px;border-radius:5px 9px 9px 5px;background:var(--bc);display:grid;place-items:center;
   box-shadow:inset 6px 0 0 rgba(0,0,0,.16),0 3px 0 color-mix(in srgb,var(--bc) 70%,#000),0 6px 12px rgba(22,24,29,.15)}
 .bthumb img{width:28px;border-radius:2px;margin-left:5px;box-shadow:0 1px 3px rgba(0,0,0,.4)}
+.bthumb .art-img{width:36px;height:36px;padding:3px;object-fit:contain;background:#fff;border-radius:5px}
 .selpill{display:flex;align-items:center;gap:8px;height:44px;padding:0 6px 0 16px;background:#fff;border:1px solid #E2E3E7;border-radius:999px;font-size:13px;color:var(--ink-3)}
 .selpill select{border:0;background:transparent;font:600 14px var(--font);color:var(--ink);padding:6px 4px;cursor:pointer;outline:0}
 .darkpill{display:flex;align-items:center;gap:8px;height:44px;padding:0 18px;border:0;border-radius:999px;background:#fff;color:var(--ink);font:600 14px var(--font);cursor:pointer;border:1px solid #E2E3E7}
@@ -166,6 +167,18 @@ button{font-family:inherit}
 .cv-card{width:52%;margin-left:12%;transform:rotate(-3deg)}
 .cv-card img{display:block;width:100%;border-radius:4px;box-shadow:0 6px 14px rgba(0,0,0,.35)}
 .cv-blank{margin-left:12%;padding:0 12px;color:rgba(255,255,255,.85);font:800 18px/1.1 var(--display);text-align:center}
+.cv-art{display:grid;place-items:center;width:64%;aspect-ratio:1;margin-left:12%;padding:7%;border-radius:10px;background:#fff;
+  box-shadow:0 8px 18px rgba(0,0,0,.3),inset 0 0 0 1px rgba(0,0,0,.05)}
+.cv-art img{display:block;max-width:100%;max-height:100%;object-fit:contain}
+.cv-art.logo{aspect-ratio:auto;padding:14px 10px}
+.cv-art + .cv-blank,.cv-art.noart{display:none}
+.cv-art.noart + .cv-blank{display:block}
+.cv-arts{position:relative;width:70%;aspect-ratio:1;margin-left:12%}
+.cv-arts .cv-art{position:absolute;top:18%;width:58%;margin:0;padding:6%}
+.cv-arts .cv-art:nth-child(1){left:21%;top:4%;z-index:2}
+.cv-arts .cv-art:nth-child(2){left:-4%;transform:rotate(-9deg)}
+.cv-arts .cv-art:nth-child(3){right:-4%;transform:rotate(9deg)}
+.cv-arts.n1 .cv-art{top:21%}
 .cv-tag{position:absolute;top:10px;right:10px;padding:3px 9px;border-radius:999px;background:#fff;color:var(--ink);font:650 11px var(--font)}
 .cv-name{font-weight:650;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cv-line{font-size:13px;color:var(--ink-3)}
@@ -209,14 +222,20 @@ button{font-family:inherit}
 /* ---- Pokédex ---- */
 .spines{display:flex;align-items:flex-end;gap:12px;padding:0 4px;overflow-x:auto;scrollbar-width:none}
 .spines::-webkit-scrollbar{display:none}
-.spine{position:relative;flex:none;display:flex;flex-direction:column;align-items:center;width:58px;height:124px;margin:0;padding:10px 0 8px;border:0;border-radius:7px 7px 2px 2px;background:var(--rc);color:#fff;cursor:pointer;
+.spine{position:relative;flex:none;display:flex;flex-direction:column;align-items:center;width:64px;height:166px;margin:0;padding:10px 0 8px;border:0;border-radius:7px 7px 2px 2px;background:var(--rc);color:#fff;cursor:pointer;
   box-shadow:inset -6px 0 0 rgba(0,0,0,.18),inset 0 1px 0 rgba(255,255,255,.2)}
 .spine:hover{transform:translateY(-3px)}
 .spine .holes{display:flex;gap:6px}
 .spine .holes i{width:5px;height:5px;border-radius:50%;background:rgba(255,255,255,.55)}
 .spine .sn{flex:1;display:flex;align-items:center;writing-mode:vertical-rl;transform:rotate(180deg);font:800 12px var(--display);letter-spacing:.14em;text-transform:uppercase}
-.spine .sc{padding:2px 5px;border-radius:4px;background:#fff;color:#16181D;font:600 10.5px var(--mono);letter-spacing:-.03em}
-.spine.on{height:134px;width:66px;padding-top:12px;box-shadow:inset 0 0 0 3px #fff,0 0 0 2.5px #16181D,inset -6px 0 0 rgba(0,0,0,.12);margin:0 4px;border-radius:9px 9px 3px 3px}
+.ring{position:relative;flex:none;display:grid;place-items:center;width:52px;height:52px;margin-top:6px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.22)}
+.ring svg{position:absolute;inset:3px;width:46px;height:46px;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:4.5}
+.ring .rt{stroke:#E6E7EA}
+.ring .rp{stroke:var(--rc);stroke-linecap:round}
+.ring b{position:relative;display:flex;flex-direction:column;align-items:center;color:#16181D;font:750 13px/1 var(--display);letter-spacing:-.02em}
+.ring b i{font:500 9px/1.15 var(--mono);font-style:normal;color:#6A6F78;letter-spacing:-.03em}
+.spine.on{height:178px;width:72px;padding-top:12px;box-shadow:inset 0 0 0 3px #fff,0 0 0 2.5px #16181D,inset -6px 0 0 rgba(0,0,0,.12);margin:0 4px;border-radius:9px 9px 3px 3px}
 .spine.on:hover{transform:none}
 .shelf{height:9px;margin:0 0 30px;border-radius:2px;background:#D5D7DB;box-shadow:0 2px 0 #C9CCD1}
 .rhead{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 20px;margin:0 0 16px}
@@ -386,6 +405,7 @@ html .content > main{padding-left:0;padding-right:0}
   .ja{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
   .pager{gap:10px}
   .cp-page{padding:18px}
-  .spine{width:50px;height:110px}.spine.on{width:56px;height:118px}
+  .spine{width:54px;height:148px}.spine.on{width:60px;height:158px}
+  .ring{width:46px;height:46px}.ring svg{inset:2px;width:42px;height:42px}.ring b{font-size:12px}.ring b i{font-size:8.5px}
   .vt .bn,.vt td.muted{display:none}
 }
