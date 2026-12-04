@@ -135,28 +135,26 @@
   }
 
   // ---- view state ----
-  var ui = { q: "", set: "", type: "", hideUsed: true, tray: "cards", sort: "value", sel: null, fill: { mode: "species", q: PRESETS[0] ? PRESETS[0].q : "", preset: PRESETS[0] ? PRESETS[0].id : "", placeholders: true, onePer: false, sort: "set" } };
-  var built = false;
+  var ui = { at: 0, q: "", set: "", type: "", hideUsed: true, tray: "cards", sort: "value", sel: null, fill: { mode: "species", q: PRESETS[0] ? PRESETS[0].q : "", preset: PRESETS[0] ? PRESETS[0].id : "", placeholders: true, onePer: false, sort: "set" } };
 
   function slotHTML(x, p, s) {
     var at = ' data-p="' + p + '" data-s="' + s + '"';
-    if (!x) return '<div class="pocket empty bslot"' + at + '><span class="plus">+</span></div>';
+    if (!x) return '<div class="vslot empty bslot"' + at + '><span class="plus">+</span></div>';
     var sel = ui.sel && ui.sel.from === "pocket" && ui.sel.p === p && ui.sel.s === s ? " sel" : "";
     var rm = '<button class="brm" data-rm="1" title="Remove from this binder" aria-label="Remove">×</button>';
     if (x.dex) {
       var k = DEX[x.dex - 1], owned = k.cards.length;
-      return '<div class="pocket bslot kslot missing ph' + sel + '" draggable="true"' + at + '><img class="art" src="' + esc(k.art) + '" alt="">' + rm +
-        VB.capHTML({ name: k.name, chips: [VB.chip("#" + String(k.dex).padStart(3, "0"), "dexno")], line2: owned ? "you own " + owned + " · drop one here" : "not owned yet" }) + "</div>";
+      return '<div class="vslot miss dex bslot ph' + sel + '" draggable="true"' + at + ' title="' + esc(k.name + (owned ? " · you own " + owned + ", drop one here" : " · not owned yet")) + '">' +
+        '<img class="sil" src="' + esc(k.art) + '" alt="">' + rm + '<span class="mno">' + VB.pad3(k.dex) + '</span><span class="mnm">' + esc(k.name) + "</span></div>";
     }
     var i = entryIndex(x.k);
     if (i == null) {
-      return '<div class="pocket bslot missing gone' + sel + '" draggable="true"' + at + ">" + rm + '<div class="noimg"><b>No longer in your collection</b>This row isn\'t in the current export.</div></div>';
+      return '<div class="vslot miss bslot gone' + sel + '" draggable="true"' + at + ">" + rm + '<span class="mnm"><b>No longer in your collection</b><br>This row isn\'t in the current export.</span></div>';
     }
     var e = D.entries[i], art = e.species && e.species[0] ? DEX[e.species[0] - 1].art : null;
-    return '<div class="pocket bslot filled' + VB.pcCls(e.images) + sel + '" draggable="true"' + at + ' data-i="' + i + '">' +
+    return '<div class="vslot own bslot filled' + VB.pcCls(e.images) + sel + '" draggable="true"' + at + ' data-i="' + i + '" title="' + esc(e.product + " · " + e.console.replace(/^Pokemon /, "") + " #" + e.number + " · double-click to open") + '">' +
       VB.imgTag(e.images, { alt: e.name, art: e.images && e.images.length ? art : null, fbHtml: VB.placeholder(e.name, e.console, e.number) }) + rm +
-      VB.capHTML({ name: e.name, title: e.product, variant: e.variant, price: money(e.unitCents), pc: true, chips: [VB.gradeChip(e), VB.priceChips([e])],
-        line2: e.console.replace(/^Pokemon /, "") + " #" + e.number }) + "</div>";
+      '<span class="vprice">' + money(e.unitCents) + "</span>" + (e.qty > 1 ? '<span class="vqty">×' + e.qty + "</span>" : "") + "</div>";
   }
   function stats(b) {
     var f = flat(b), filled = 0, ph = 0, val = 0, gone = 0;
@@ -215,35 +213,47 @@
         '<select data-fill="sort"><option value="set"' + (f.sort === "set" ? " selected" : "") + '>Set order</option><option value="value"' + (f.sort === "value" ? " selected" : "") + ">Most valuable first</option></select>") +
       '<button class="btn primary" data-act="fill">Add matching cards</button></div><div class="fill-note" id="fillNote"></div></details>';
   }
+  function coverOf(b) {
+    var best = null;
+    flat(b).forEach(function (x) { var i = x && x.k ? entryIndex(x.k) : null; if (i == null) return; var e = D.entries[i]; if (e.images && e.images.length && (!best || e.unitCents > best.unitCents)) best = e; });
+    return best ? best.images : null;
+  }
+  function summary(b) {
+    var st = stats(b);
+    return { id: "custom:" + b.id, kind: "custom", bid: b.id, name: b.name, color: VB.colorFor(b.id), go: "mybinder/" + b.id, have: st.filled, total: st.total,
+      pct: st.total ? st.filled / st.total : 0, valueCents: st.val, cards: st.filled, cover: coverOf(b),
+      line: st.filled + " card" + (st.filled === 1 ? "" : "s") + " you own · " + money(st.val) };
+  }
   function render() {
     var v = $("bindersView"), b = cur();
     var scrollTray = v.querySelector(".tray-list") ? v.querySelector(".tray-list").scrollTop : 0;
     var focus = document.activeElement && v.contains(document.activeElement) ? document.activeElement.getAttribute("data-f") : null;
     if (!b) {
-      v.innerHTML = '<div class="bempty"><h2>My Binders</h2><p>Make your own binders, like Eeveelutions, Charizards or Fire types, and drag your cards into the pockets you want.</p>' +
+      v.innerHTML = '<nav class="crumb"><a href="#binders" data-go="binders">Binders</a><span>/</span><b>New binder</b></nav>' +
+        '<div class="bempty"><h1 class="title">Make a binder</h1><p>Make your own binders, like Eeveelutions, Charizards or Fire types, and drag your cards into the pockets you want.</p>' +
         '<div class="bempty-row"><button class="btn primary" data-act="new">New empty binder</button>' +
         PRESETS.map(function (p) { return '<button class="btn" data-preset-new="' + p.id + '">' + esc(p.name) + "</button>"; }).join("") + "</div>" +
         '<p class="hint">Binders save in this browser. <button class="btn sm" data-act="import">Import binders.json</button></p>' + fileInput() + warn() + "</div>";
       return;
     }
-    var st = stats(b), n = b.layout, pages = "";
-    b.pages.forEach(function (pg, p) {
-      pages += '<div class="page"><div class="grid' + (n === 4 ? " g4" : "") + '">' + pg.map(function (x, s) { return slotHTML(x, p, s); }).join("") +
-        '</div><span class="page-no">' + (p + 1) + (b.pages.length > 1 ? ' <button class="pgrm" data-delpage="' + p + '" title="Delete this page">delete page</button>' : "") + "</span></div>";
-    });
+    var st = stats(b), n = b.layout, sm = summary(b), per = VB.perSpread();
+    ui.at = VB.clampAt(ui.at, b.pages.length);
+    var pages = b.pages.map(function (pg, p) { return pg.map(function (x, s) { return slotHTML(x, p, s); }); });
+    var shown = []; for (var p = ui.at; p < Math.min(ui.at + per, b.pages.length); p++) shown.push(p);
     var selName = ui.sel ? (ui.sel.from === "tray" ? (ui.sel.slot.k ? D.entries[entryIndex(ui.sel.slot.k)].product : DEX[ui.sel.slot.dex - 1].name + " placeholder") : "pocket " + (ui.sel.s + 1) + " on page " + (ui.sel.p + 1)) : "";
-    v.innerHTML = '<div class="bbar">' +
-      '<select id="binderPick" aria-label="Binder">' + store.binders.map(function (x) { return '<option value="' + esc(x.id) + '"' + (x === b ? " selected" : "") + ">" + esc(x.name) + "</option>"; }).join("") + "</select>" +
-      '<button class="btn" data-act="new">New</button><button class="btn" data-act="rename">Rename</button><button class="btn" data-act="delete">Delete</button>' +
-      '<span class="seg layout" role="group" aria-label="Page layout"><button data-layout="3" class="' + (n === 3 ? "on" : "") + '">3×3</button><button data-layout="4" class="' + (n === 4 ? "on" : "") + '">4×4</button></span>' +
+    v.innerHTML = '<nav class="crumb"><a href="#binders" data-go="binders">Binders</a><span>/</span><b>' + esc(b.name) + "</b></nav>" +
+      '<div class="bhead"><div class="bh-l"><span class="bthumb" style="--bc:' + sm.color + '">' + (sm.cover ? '<img src="' + esc(sm.cover[0].thumb || sm.cover[0].img) + '" alt="">' : "") + "</span>" +
+      '<div><h1 class="title">' + esc(b.name) + '</h1><p class="subl">' + st.filled + " card" + (st.filled === 1 ? "" : "s") + " · " + money(st.val) + " · " + b.pages.length + " page" + (b.pages.length === 1 ? "" : "s") +
+      (st.ph ? " · " + st.ph + " placeholder" + (st.ph === 1 ? "" : "s") : "") + (st.gone ? " · " + st.gone + " no longer owned" : "") + "</p></div></div>" +
+      '<div class="bh-r"><span class="seg layout" role="group" aria-label="Page layout"><button data-layout="3" class="' + (n === 3 ? "on" : "") + '">3×3</button><button data-layout="4" class="' + (n === 4 ? "on" : "") + '">4×4</button></span>' +
       '<button class="btn" data-act="addpage">Add page</button><button class="btn" data-act="compact" title="Move cards up to fill gaps">Close gaps</button>' +
-      '<span class="spacer"></span><button class="btn" data-act="export">Export binders</button><button class="btn" data-act="import">Import</button>' + fileInput() + "</div>" +
-      '<div class="bwrap"><section class="bpages"><div class="set-head"><h2>' + esc(b.name) + '</h2><span class="meta">' + st.filled + " card" + (st.filled === 1 ? "" : "s") +
-      (st.ph ? " · " + st.ph + " placeholder" + (st.ph === 1 ? "" : "s") : "") + (st.gone ? " · " + st.gone + " no longer owned" : "") + " · " + (st.total - st.filled - st.ph - st.gone) + " empty · " +
-      b.pages.length + " page" + (b.pages.length === 1 ? "" : "s") + ' · <span class="val">' + money(st.val) + "</span> per-card value</span>" + warn() + "</div>" +
+      '<button class="btn" data-act="rename">Rename</button><button class="btn" data-act="delete">Delete</button>' +
+      '<button class="btn" data-act="export">Export</button><button class="btn" data-act="import">Import</button>' + fileInput() + "</div></div>" + warn() +
       fillHTML() +
       (ui.sel ? '<div class="selbar">Placing: <b>' + esc(selName) + "</b>. Click a pocket" + (ui.sel.from === "pocket" ? ' to move it there, or <button class="btn sm" data-act="selrm">Remove from binder</button>' : "") + ' <button class="btn sm" data-act="selcancel">Cancel</button></div>' : "") +
-      '<div class="pages">' + pages + "</div></section>" +
+      '<div class="bwrap"><section class="bpages">' + VB.spreadHTML(pages, ui.at, sm.color, n) +
+      '<p class="caption-line">Drag cards in from the tray, or click a card then a pocket. Double-click a card to open it.' +
+      (b.pages.length > 1 ? " " + shown.map(function (p) { return '<button class="pgrm" data-delpage="' + p + '">Delete page ' + (p + 1) + "</button>"; }).join(" ") : "") + "</p></section>" +
       '<aside class="tray" id="tray">' + trayHTML(b) + "</aside></div>";
     var tl = v.querySelector(".tray-list"); if (tl) tl.scrollTop = scrollTray;
     if (focus) { var f = v.querySelector('[data-f="' + focus + '"]'); if (f) { f.focus(); if (f.setSelectionRange && f.type === "search") f.setSelectionRange(f.value.length, f.value.length); } }
@@ -304,11 +314,7 @@
   v.addEventListener("dblclick", function (ev) {
     var pk = ev.target.closest(".bslot.filled[data-i]"); if (!pk) return;
     var e = D.entries[+pk.getAttribute("data-i")];
-    VB.setZoomImg(e.images, e.species && e.species[0] ? DEX[e.species[0] - 1].art : null);
-    $("zoomInfo").innerHTML = "<h3>" + esc(e.name) + "</h3><div>" + esc(e.console.replace(/^Pokemon /, "")) + " · #" + esc(e.number) + (e.variant ? " · " + esc(e.variant) : "") + "</div><dl>" +
-      "<dt>Grade</dt><dd>" + esc(e.grade) + "</dd><dt>Quantity</dt><dd>" + e.qty + "</dd><dt>Per card</dt><dd>" + money(e.unitCents) + "</dd>" + VB.priceDetail([e]) +
-      ((e.types || []).length ? "<dt>Type</dt><dd>" + esc(e.types.join(", ")) + "</dd>" : "") + "</dl>";
-    ui.sel = null; render(); $("zoom").hidden = false;
+    if (e.match) { ui.sel = null; VB.go("card", e.console + "|" + e.match.id + "|" + (e.variant || "") + "|" + e.grade); }
   });
   v.addEventListener("input", function (ev) {
     var f = ev.target.getAttribute("data-f"), fl = ev.target.getAttribute("data-fill");
@@ -317,7 +323,6 @@
   });
   v.addEventListener("change", function (ev) {
     var t = ev.target, f = t.getAttribute("data-f"), fl = t.getAttribute("data-fill");
-    if (t.id === "binderPick") { store.active = t.value; ui.sel = null; commit(); return; }
     if (t.id === "bindersFile") { importFile(t.files[0]); return; }
     if (f === "set" || f === "type" || f === "sort") { ui[f] = t.value; renderTray(); return; }
     if (f === "hideUsed") { ui.hideUsed = t.checked; renderTray(); return; }
@@ -367,13 +372,12 @@
   function act(name) {
     var b = cur();
     if (name === "new") {
-      var nm = prompt("Name for the new binder:", "New binder"); if (!nm || !nm.trim()) return;
-      create(nm.trim(), 3); ui.sel = null; render();
+      var nb = createPrompt(); if (nb) { ui.sel = null; VB.go("mybinder", nb.id); }
     } else if (name === "rename") {
       var r = prompt("Rename binder:", b.name); if (!r || !r.trim()) return; b.name = r.trim().slice(0, 80); commit();
     } else if (name === "delete") {
       if (!confirm('Delete the binder "' + b.name + '"? This can\'t be undone (export first to keep a copy).')) return;
-      store.binders = store.binders.filter(function (x) { return x !== b; }); store.active = (store.binders[0] || {}).id || null; ui.sel = null; commit();
+      store.binders = store.binders.filter(function (x) { return x !== b; }); store.active = (store.binders[0] || {}).id || null; ui.sel = null; save(); VB.go("binders");
     } else if (name === "addpage") { b.pages.push(emptyPage(b.layout)); commit(); }
     else if (name === "compact") { repaginate(b, flat(b).filter(Boolean)); commit(); }
     else if (name === "fill") {
@@ -414,6 +418,22 @@
     fr.readAsText(file);
   }
 
-  VB.registerTab("binders", "bindersView", function () { if (!built) { built = true; } render(); }, "binders");
-  VB.binders = { store: function () { return store; }, entryIndex: entryIndex, fillRule: fillRule }; // for tests / console use
+  function createPrompt() {
+    var nm = prompt("Name for the new binder:", "New binder"); if (!nm || !nm.trim()) return null;
+    var b = create(nm.trim(), 4); ui.at = 0; return b;
+  }
+  VB.bindPager(v, function () { return ui.at; }, function (at) { ui.at = at; render(); });
+  VB.registerTab("mybinder", "bindersView", function (id) {
+    if (id && id !== store.active && store.binders.some(function (x) { return x.id === id; })) { store.active = id; ui.sel = null; ui.at = 0; save(); }
+    render();
+  }, "mybinder");
+  VB.binders = {
+    store: function () { return store; }, entryIndex: entryIndex, fillRule: fillRule, // also for tests / console use
+    list: function () { return store.binders.map(summary); },
+    presets: PRESETS,
+    containing: function (key) { return store.binders.filter(function (b) { return keysIn(b)[key]; }).map(summary); },
+    addCard: function (id, key) { var b = store.binders.filter(function (x) { return x.id === id; })[0]; if (!b) return false; addSlots(b, [{ k: key }]); save(); return true; },
+    create: function () { var b = createPrompt(); if (b) VB.go("mybinder", b.id); },
+    fromPreset: function (id) { newFromPreset(PRESETS.filter(function (x) { return x.id === id; })[0]); VB.go("mybinder", store.active); }
+  };
 })();

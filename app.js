@@ -3,8 +3,7 @@
   var D = window.BINDER_DATA;
   if (!D) {
     // No generated data yet (fresh clone): explain how to build it instead of showing a broken page.
-    var nav = document.querySelector(".controls"); if (nav) nav.style.display = "none";
-    document.getElementById("binder").innerHTML = '<div class="empty-msg"><h2>Run the build first</h2>' +
+    document.getElementById("homeView").innerHTML = '<div class="empty-msg"><h2>Run the build first</h2>' +
       "<p>This page reads <code>binder-data.js</code>, which is generated from your PriceCharting collection export and isn't included in the repo.</p>" +
       "<ol><li>Export your collection from PriceCharting as a CSV and save it as <code>data/collection.csv</code>.</li>" +
       "<li>Run <code>python3 scripts/build.py</code> (on Windows: <code>py scripts\\build.py</code>). To try it with the example data instead, run <code>python3 scripts/build.py data/sample-collection.csv</code>.</li>" +
@@ -18,7 +17,6 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (ch) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]; }); };
   var numKey = function (n) { var m = /^([A-Za-z]*)(\d+)/.exec(String(n || "")); return m ? [m[1].toUpperCase(), +m[2]] : ["~", 1e9]; };
 
-  var state = { set: "__all", sort: "set", q: "", missing: {} , missingAll: false };
 
   // ---- group CSV rows into pockets (one pocket per distinct card + variant + grade) ----
   var setsByKey = {};
@@ -88,41 +86,70 @@
     p.hay = [p.name, p.variant, "#" + p.number, p.number, s ? s.name : p.set, p.grade, p.match.apiName].join(" ").toLowerCase();
   });
 
-  // ---- header ----
-  var T = D.totals;
-  var mvp = pockets.slice().sort(function (a, b) { return b.unitCents - a.unitCents; })[0];
+  // ---- sidebar footer ----
+  var T = D.totals, PR = D.pricing || {};
   var costRows = D.entries.filter(function (e) { return e.costCents > 0; });
   var gain = costRows.reduce(function (a, e) { return a + e.valueCents - e.costCents; }, 0);
-  var setCount = D.sets.length;
-  var PR = D.pricing || {};
-  $("subtitle").textContent = "From PriceCharting export " + D.source + " · built " + D.generated;
-  $("stats").innerHTML =
-    stat("Collection value", money(T.valueCents), PR.priced || PR.kept ?
-      PR.priced + " rows priced per condition (TCGplayer)" + (PR.kept ? " · " + PR.kept + " last listed TCGplayer (" + money(PR.keptValueCents) + ")" : "") +
-        (PR.fallback + PR.skipped + PR.none ? " · " + (PR.fallback + PR.skipped) + " on PriceCharting (" + money(PR.fallbackValueCents) + ")" +
-        (PR.none ? " · " + PR.none + " no price" : "") : "") : D.entries.length ? "PriceCharting prices (no price API key set)" : "No cards yet") +
-    stat("Cards", T.cards.toLocaleString(), T.rows + " entries · " + setCount + " sets") +
-    (!mvp ? "" : '<div class="stat mvp">' + (mvp.images.length ? '<img src="' + esc(mvp.images[0].thumb) + '" alt="">' : "") +
-    '<div><div class="k">Most valuable card</div><div class="v">' + money(mvp.unitCents) + '</div><div class="s">' + esc(mvp.name) +
-    (mvp.variant ? " [" + esc(mvp.variant) + "]" : "") + " #" + esc(mvp.number) + " · " + esc(mvp.set.replace(/^Pokemon /, "")) + "</div></div></div>");
-  function stat(k, v, s) { return '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v + '</div><div class="s">' + s + "</div></div>"; }
+  var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  // D.generated is build.py's local "YYYY-MM-DD HH:MM TZ"; shown as written, not converted to the viewer's zone.
+  function builtAt(g) {
+    var m = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)/.exec(String(g || ""));
+    if (!m) return "";
+    var h = +m[4];
+    return MON[+m[2] - 1] + " " + (+m[3]) + ", " + ((h + 11) % 12 + 1) + ":" + m[5] + " " + (h < 12 ? "AM" : "PM");
+  }
+  var builtLabel = builtAt(D.generated);
+  $("sideFoot").innerHTML = (PR.priced || PR.kept ? "TCGplayer prices via JustTCG" : "PriceCharting prices") + (builtLabel ? "<br>Last build " + builtLabel : "");
 
-  // ---- controls ----
-  var sel = $("setSelect");
-  sel.innerHTML = '<option value="__all">All sets (' + setCount + ")</option>" + D.sets.map(function (s) {
-    return '<option value="' + esc(s.key) + '">' + esc(s.name) + " (" + s.ownedCount + ")</option>";
-  }).join("");
-  sel.addEventListener("change", function () { state.set = sel.value; render(); window.scrollTo({ top: 0 }); });
-  document.querySelectorAll(".seg.sort button").forEach(function (b) {
-    b.addEventListener("click", function () {
-      state.sort = b.getAttribute("data-sort");
-      document.querySelectorAll(".seg.sort button").forEach(function (x) { x.classList.toggle("on", x === b); });
-      render();
-    });
-  });
-  $("search").addEventListener("input", function (e) { state.q = e.target.value.trim().toLowerCase(); render(); });
-  $("missingAll").addEventListener("change", function (e) { state.missingAll = e.target.checked; state.missing = {}; render(); });
+  // ---- binder colors and summaries (Home, Binders, Value and card pages share these) ----
+  var PALETTE = ["#2347E8", "#0F7C6E", "#C23B2E", "#9A5B05", "#5B2F9E", "#B0287A", "#C9581E", "#3A3F47", "#5E7F1E", "#1F6FB2"];
+  // Sets take palette colors in set order so neighbours differ; other ids (your binders) hash into the palette.
+  function colorFor(id) { if (setPos[id] != null) return PALETTE[setPos[id] % PALETTE.length]; var h = 0; String(id).split("").forEach(function (c) { h = (h * 31 + c.charCodeAt(0)) >>> 0; }); return PALETTE[h % PALETTE.length]; }
+  var REGION_COLORS = { kanto: "#0F7C6E", johto: "#9A5B05", hoenn: "#C23B2E", sinnoh: "#2F45B5", unova: "#3A3F47", kalos: "#B0287A", alola: "#C9581E", galar: "#5B2F9E", paldea: "#5E7F1E" };
+  var setPos = {}; D.sets.forEach(function (s, i) { setPos[s.key] = i; });
+  pockets.forEach(function (p) { p.added = p.rows.reduce(function (a, r) { return (r.dateEntered || "") > a ? r.dateEntered : a; }, ""); });
+  function coverOf(list) { var best = null; list.forEach(function (p) { if (p.images && p.images.length && (!best || p.unitCents > best.unitCents)) best = p; }); return best ? best.images : null; }
+  function setSummary(s) {
+    var mine = pockets.filter(function (p) { return p.set === s.key; }), slots = {}, val = 0, qty = 0;
+    mine.forEach(function (p) { if (p.slot in s.slotIndex) slots[p.slot] = 1; val += p.valueCents; qty += p.qty; });
+    var have = Object.keys(slots).length, total = s.completeList ? s.completeList.length : 0;
+    return { id: "set:" + s.key, kind: "set", key: s.key, name: s.name, color: colorFor(s.key), go: "binder/" + s.key, have: have, total: total,
+      valueCents: val, cards: qty, pct: total ? have / total : 1, cover: coverOf(mine), added: mine.reduce(function (a, p) { return p.added > a ? p.added : a; }, ""),
+      line: total ? have + " of " + total + " · " + money(val) : qty + " card" + (qty === 1 ? "" : "s") + " you own · " + money(val) };
+  }
+  function allSummary() {
+    return { id: "all", kind: "all", name: "All cards", color: "#16181D", go: "binder/all", cards: T.cards, valueCents: T.valueCents, pct: 1, cover: coverOf(pockets),
+      line: T.cards.toLocaleString("en-US") + " cards · " + money(T.valueCents) };
+  }
+  function searchPill(id, ph, val) {
+    return '<label class="spill"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>' +
+      '<input type="search" id="' + id + '" placeholder="' + esc(ph) + '" aria-label="' + esc(ph) + '" value="' + esc(val || "") + '" autocomplete="off"></label>';
+  }
 
+  // ---- open binder: two pages side by side (one on phones), rings in the gutter, a pager below ----
+  var perSpread = function () { return window.innerWidth < 760 ? 1 : 2; };
+  function clampAt(at, n) { var per = perSpread(); at = Math.max(0, Math.min(at || 0, n - 1)); return at - at % per; }
+  function chunkPages(cells, size, empty) {
+    var out = [];
+    for (var i = 0; i < cells.length || !out.length; i += size) { var c = cells.slice(i, i + size); while (c.length < size) c.push(empty); out.push(c); }
+    return out;
+  }
+  function spreadHTML(pages, at, color, cols) {
+    var per = perSpread(), n = pages.length, shown = pages.slice(at, at + per), spreads = Math.ceil(n / per), cur = Math.floor(at / per);
+    var pg = function (cells, i) { return '<div class="bpage"><div class="bgrid c' + cols + '">' + cells.join("") + '</div><span class="pno' + (i ? " r" : "") + '">' + (at + i + 1) + "</span></div>"; };
+    var inner = pg(shown[0], 0) + (per > 1 ? '<div class="rings" aria-hidden="true"><i></i><i></i><i></i></div>' + (shown[1] ? pg(shown[1], 1) : '<div class="bpage blank"></div>') : "");
+    var lbl = (shown[1] ? "Pages " + (at + 1) + "–" + (at + 2) : "Page " + (at + 1)) + " of " + n;
+    return '<div class="binder3d' + (per > 1 ? "" : " single") + '" style="--bc:' + color + '">' + inner + "</div>" +
+      '<div class="pager"><button type="button" class="pgb prev" data-pg="-1" aria-label="Previous pages"' + (cur ? "" : " disabled") + ">‹</button>" +
+      '<span class="pgl">' + lbl + '</span><input type="range" class="pgr" min="0" max="' + Math.max(0, spreads - 1) + '" value="' + cur + '" aria-label="Pages"' + (spreads > 1 ? "" : " disabled") +
+      ' style="--p:' + (spreads > 1 ? cur / (spreads - 1) * 100 : 0) + '%">' +
+      '<button type="button" class="pgb next" data-pg="1" aria-label="Next pages"' + (cur < spreads - 1 ? "" : " disabled") + ">›</button></div>";
+  }
+  // One pager listener per view: get() is the first page shown, set(at) redraws from that page.
+  function bindPager(el, get, set) {
+    el.addEventListener("click", function (ev) { var b = ev.target.closest("[data-pg]"); if (b && !b.disabled) set(get() + +b.getAttribute("data-pg") * perSpread()); });
+    el.addEventListener("change", function (ev) { if (ev.target.classList.contains("pgr")) set(+ev.target.value * perSpread()); });
+  }
   // ---- rendering ----
   // Caption strip under a card: line 1 = name (+variant) and price, line 2 = chips and muted details.
   function capHTML(o) {
@@ -175,124 +202,118 @@
     });
     return "<dt>Price</dt><dd>" + lines.join("<br>") + "</dd>";
   }
-  // Per-card price history from the daily snapshots (build.py card_series): sparkline plus change over 1, 7 and 30 days.
-  function priceHistory(rows) {
-    var PC = D.history && D.history.perCard, ck = rows[0] && rows[0].ck;
-    if (!PC || !ck) return "";
-    var vals = PC.cards[ck] || [], pts = [];
-    PC.dates.forEach(function (d, i) { if (vals[i] != null) pts.push({ t: Date.parse(d + "T00:00:00Z"), u: vals[i] }); });
-    if (pts.length < 2) return "<dt>History</dt><dd>Starts with this build; the nightly refresh adds a point each day.</dd>";
-    var last = pts[pts.length - 1], lo = Math.min.apply(null, pts.map(function (p) { return p.u; })), hi = Math.max.apply(null, pts.map(function (p) { return p.u; }));
-    var t0 = pts[0].t, span = last.t - t0 || 1, W = 160, Hh = 32;
-    var path = pts.map(function (p, i) { return (i ? "L" : "M") + ((p.t - t0) / span * W).toFixed(1) + "," + (hi === lo ? Hh / 2 : Hh - (p.u - lo) / (hi - lo) * Hh).toFixed(1); }).join("");
-    var chg = [1, 7, 30].map(function (n) {
-      var cut = last.t - n * 86400000, base = null;
-      pts.forEach(function (p) { if (p.t <= cut) base = p; });
-      if (!base) return "";
-      var d = last.u - base.u;
-      return '<span class="' + (d > 0 ? "up" : d < 0 ? "down" : "") + '">' + n + "d " + (d >= 0 ? "+" : "−") + money(Math.abs(d)) + (base.u ? " (" + (d >= 0 ? "+" : "−") + Math.abs(Math.round(d / base.u * 100)) + "%)" : "") + "</span>";
-    }).filter(Boolean).join(" · ");
-    return '<dt>History</dt><dd><svg class="spark" viewBox="-2 -2 ' + (W + 4) + " " + (Hh + 4) + '" width="' + (W + 4) + '" height="' + (Hh + 4) + '" role="img" aria-label="' + pts.length + ' daily prices"><path d="' + path + '"/></svg>' +
-      '<div class="spark-meta">' + money(lo) + "–" + money(hi) + " · " + pts.length + " daily prices" + (chg ? " · " + chg : "") + "</div></dd>";
-  }
-  function pocketHTML(p) {
-    var cap = capHTML({ name: p.name, variant: p.variant, price: money(p.unitCents), pc: true,
-      chips: [gradeChip(p), priceChips(p.rows), p.qty > 1 ? chip("×" + p.qty, "qty") : ""],
-      line2: "#" + p.number + (p.qty > 1 ? " · " + money(p.valueCents) + " total" : "") });
-    var img = imgTag(p.images, { lazy: true, alt: p.name, fbHtml: placeholder(p.name, setsByKey[p.set] ? setsByKey[p.set].name : p.set, p.number) });
-    return '<div class="pocket' + pcCls(p.images) + '" data-k="' + esc(p.key) + '">' + img +
-      cap + "</div>";
-  }
-  function missingHTML(c) {
-    return '<div class="pocket missing">' + (c.thumb ? '<img loading="lazy" src="' + esc(c.thumb) + '" alt="">' : "") +
-      capHTML({ name: c.name, line2: "#" + c.number + " · missing" }) + "</div>";
-  }
-  function pagesHTML(items) {
-    var out = "", pg = 0;
-    for (var i = 0; i < items.length; i += 9) {
-      var chunk = items.slice(i, i + 9);
-      while (chunk.length < 9) chunk.push('<div class="pocket empty"></div>');
-      out += '<div class="page"><div class="grid">' + chunk.join("") + '</div><span class="page-no">' + (++pg) + "</span></div>";
-    }
-    return '<div class="pages">' + out + "</div>";
-  }
-  var bySort = function (a, b) { return state.sort === "value" ? (b.unitCents - a.unitCents) || (a.order - b.order) : (a.order - b.order) || (b.unitCents - a.unitCents); };
-
-  function render() {
-    var q = state.q;
-    var visible = pockets.filter(function (p) { return !q || p.hay.indexOf(q) >= 0; });
-    var html = "";
-    if (state.set === "__all" && state.sort === "value") {
-      var all = visible.slice().sort(bySort);
-      var v = all.reduce(function (a, p) { return a + p.valueCents; }, 0);
-      html = all.length ? '<section class="set"><div class="set-head"><h2>Whole collection, most valuable first</h2><span class="meta">' +
-        all.length + ' pockets · <span class="val">' + money(v) + "</span></span></div>" + pagesHTML(all.map(pocketHTML)) + "</section>" : "";
-    } else {
-      D.sets.forEach(function (s) {
-        if (state.set !== "__all" && state.set !== s.key) return;
-        var mine = visible.filter(function (p) { return p.set === s.key; }).sort(bySort);
-        var showMissing = !!s.completeList && (state.missing[s.key] != null ? state.missing[s.key] : state.missingAll);
-        if (!mine.length && !(showMissing && !q)) return;
-        var ownedSlots = {};
-        pockets.forEach(function (p) { if (p.set === s.key && p.slot in s.slotIndex) ownedSlots[p.slot] = 1; });
-        var have = Object.keys(ownedSlots).length;
-        var val = mine.reduce(function (a, p) { return a + p.valueCents; }, 0);
-        var qty = mine.reduce(function (a, p) { return a + p.qty; }, 0);
-        var items;
-        if (showMissing) {
-          // every card in set order; owned ones fill their pocket, the rest are greyed
-          var bySlot = {};
-          mine.forEach(function (p) { (bySlot[p.slot] = bySlot[p.slot] || []).push(p); });
-          items = [];
-          s.completeList.forEach(function (c) {
-            if (bySlot[c.slot]) { bySlot[c.slot].forEach(function (p) { items.push(pocketHTML(p)); }); delete bySlot[c.slot]; }
-            else if (!q || (c.name + " #" + c.number).toLowerCase().indexOf(q) >= 0) items.push(missingHTML(c));
-          });
-          Object.keys(bySlot).forEach(function (k) { bySlot[k].forEach(function (p) { items.push(pocketHTML(p)); }); });
-        } else {
-          items = mine.map(pocketHTML);
-        }
-        var pct = s.completeList ? Math.round(1000 * have / s.completeList.length) / 10 : null;
-        html += '<section class="set" id="set-' + esc(s.key) + '"><div class="set-head"><h2>' + esc(s.name) + '</h2><span class="meta">' +
-          qty + " card" + (qty === 1 ? "" : "s") + ' · <span class="val">' + money(val) + "</span>" +
-          (s.release ? " · released " + esc(s.release.replace(/\//g, "-")) : "") +
-          (pct != null ? " · " + have + " / " + s.completeList.length + " unique (" + pct + "%)" : "") + "</span>" +
-          '<span class="spacer"></span>' +
-          (s.completeList ? '<label><input type="checkbox" data-missing="' + esc(s.key) + '"' + (showMissing ? " checked" : "") + "> Show missing cards</label>" : "") +
-          (pct != null ? '<div class="progress"><i style="width:' + pct + '%"></i></div>' : "") +
-          "</div>" + pagesHTML(items) + "</section>";
-      });
-    }
-    $("binder").innerHTML = html || '<p class="empty-msg">' + (D.entries.length ? "Nothing matches that search." : "Your collection is empty. Add your first card on the Add cards tab.") + "</p>";
-    document.querySelectorAll("[data-missing]").forEach(function (cb) {
-      cb.addEventListener("change", function () { state.missing[cb.getAttribute("data-missing")] = cb.checked; render(); });
-    });
-  }
-
-  // ---- zoom on click ----
+  // ---- set binders: one per set, plus "all" for the whole collection; 4×4 pages, two at a time ----
   var byKey = {}; pockets.forEach(function (p) { byKey[p.key] = p; });
-  $("binder").addEventListener("click", function (ev) {
-    var el = ev.target.closest(".pocket[data-k]"); if (!el) return;
-    var p = byKey[el.getAttribute("data-k")]; if (!p) return;
-    setZoomImg(p.images, null);
-    var m = p.match, s = setsByKey[p.set];
-    $("zoomInfo").innerHTML = "<h3>" + esc(p.name) + "</h3><div>" + esc(s ? s.name : p.set) + " · #" + esc(p.number) + (p.variant ? " · " + esc(p.variant) : "") + "</div><dl>" +
-      "<dt>Grade</dt><dd>" + esc(p.grade) + "</dd>" +
-      "<dt>Quantity</dt><dd>" + p.qty + "</dd>" +
-      "<dt>Per card</dt><dd>" + money(p.unitCents) + "</dd>" + priceDetail(p.rows) + priceHistory(p.rows) +
-      (p.qty > 1 || p.rows.length > 1 ? "<dt>Total</dt><dd>" + money(p.valueCents) + (p.rows.length > 1 ? " (" + p.rows.map(function (r) { return "x" + r.qty + " · " + money(r.valueCents); }).join(", ") + ")" : "") + "</dd>" : "") +
-      (p.rows.some(function (r) { return r.notes; }) ? "<dt>Notes</dt><dd>" + esc(p.rows.map(function (r) { return r.notes; }).filter(Boolean).join(", ")) + "</dd>" : "") +
-      (p.rows.some(function (r) { return r.folder; }) ? "<dt>Folder</dt><dd>" + esc(p.rows.map(function (r) { return r.folder; }).filter(Boolean).join(", ")) + "</dd>" : "") +
-      (m.rarity ? "<dt>Rarity</dt><dd>" + esc(m.rarity) + "</dd>" : "") +
-      "<dt>Matched</dt><dd>" + esc(m.source) + " " + esc(m.id) + " · " + Math.round(m.confidence * 100) + "% · " + esc(m.method) + "</dd>" +
-      (firstSrc(p.images) === "pc" ? '<dt>Image</dt><dd>PriceCharting photo (no card-database image)' + (p.images[0].page ? ' · <a href="' + esc(p.images[0].page) + '" target="_blank" rel="noopener">product page</a>' : "") + "</dd>" : "") + "</dl>";
-    if (window.VB.manage) window.VB.manage.decorate($("zoomInfo"), p.rows);  // add.js: edit / remove, when the local server is up
+  var bstate = { id: null, q: "", sort: "number", missing: true, at: 0, sel: null, jump: false };
+  var EMPTY = '<div class="vslot empty"></div>';
+  function ownSlot(p) {
+    return '<div class="vslot own' + pcCls(p.images) + (bstate.sel === p.key ? " sel" : "") + '" role="button" tabindex="0" data-k="' + esc(p.key) + '" title="' +
+      esc(p.name + (p.variant ? " · " + p.variant : "") + " #" + p.number + (p.graded ? " · " + p.grade : "")) + '">' +
+      imgTag(p.images, { lazy: true, alt: p.name, fbHtml: placeholder(p.name, setsByKey[p.set] ? setsByKey[p.set].name : p.set, p.number) }) +
+      '<span class="vprice">' + money(p.unitCents) + "</span>" + (p.qty > 1 ? '<span class="vqty">×' + p.qty + "</span>" : "") + "</div>";
+  }
+  function missSlot(c, i) {
+    return '<div class="vslot miss" role="button" tabindex="0" data-miss="' + i + '" title="' + esc(c.name + " #" + c.number + " · not in your collection") + '">' +
+      (c.thumb ? '<img class="ghost" loading="lazy" src="' + esc(c.thumb) + '" alt="">' : "") +
+      '<span class="mno">#' + esc(c.number) + '</span><span class="mnm">' + esc(c.name) + "</span></div>";
+  }
+  function binderItems(s) {
+    var q = bstate.q, all = !s;
+    var mine = pockets.filter(function (p) { return (all || p.set === s.key) && (!q || p.hay.indexOf(q) >= 0); });
+    var cmp = bstate.sort === "value" ? function (a, b) { return (b.unitCents - a.unitCents) || (a.order - b.order); }
+      : bstate.sort === "added" ? function (a, b) { return (a.added < b.added ? 1 : a.added > b.added ? -1 : 0) || (b.unitCents - a.unitCents); }
+      : function (a, b) { return (setPos[a.set] - setPos[b.set]) || (a.order - b.order) || (b.unitCents - a.unitCents); };
+    mine.sort(cmp);
+    var own = function (p) { return { html: ownSlot(p), own: 1, v: p.valueCents, k: p.key }; };
+    if (all || !s.completeList || !bstate.missing) return mine.map(own);
+    var ownedSlots = {};
+    pockets.forEach(function (p) { if (p.set === s.key) ownedSlots[p.slot] = 1; });
+    var miss = function (c, i) { return !ownedSlots[c.slot] && (!q || (c.name + " #" + c.number).toLowerCase().indexOf(q) >= 0) ? { html: missSlot(c, i), own: 0, v: 0 } : null; };
+    if (bstate.sort !== "number") return mine.map(own).concat(s.completeList.map(miss).filter(Boolean));
+    var bySlot = {}, items = [];
+    mine.forEach(function (p) { (bySlot[p.slot] = bySlot[p.slot] || []).push(p); });
+    s.completeList.forEach(function (c, i) {
+      if (bySlot[c.slot]) { bySlot[c.slot].forEach(function (p) { items.push(own(p)); }); delete bySlot[c.slot]; }
+      else { var m = miss(c, i); if (m) items.push(m); }
+    });
+    Object.keys(bySlot).forEach(function (k) { bySlot[k].forEach(function (p) { items.push(own(p)); }); });
+    return items;
+  }
+  var SORTS = [["number", "Card number"], ["value", "Value"], ["added", "Recently added"]];
+  function curSet() { return bstate.id === "all" ? null : setsByKey[bstate.id]; }
+  function renderBinder() {
+    if (bstate.id !== "all" && !setsByKey[bstate.id]) bstate.id = "all";
+    var s = curSet(), sum = s ? setSummary(s) : allSummary();
+    $("binder").innerHTML = '<nav class="crumb"><a href="#binders" data-go="binders">Binders</a><span>/</span><b>' + esc(sum.name) + "</b></nav>" +
+      '<div class="bhead"><div class="bh-l"><span class="bthumb" style="--bc:' + sum.color + '">' + (sum.cover ? '<img src="' + esc(sum.cover[0].thumb || sum.cover[0].img) + '" alt="">' : "") + "</span>" +
+      '<div><h1 class="title">' + esc(sum.name) + '</h1><p class="subl" id="bSub"></p></div></div>' +
+      '<div class="bh-r">' + searchPill("bFind", "Find in binder", bstate.q) +
+      '<label class="selpill"><span>Sort</span><select id="bSort">' + SORTS.map(function (o) { return '<option value="' + o[0] + '"' + (bstate.sort === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>" +
+      (s && s.completeList ? '<button type="button" class="darkpill' + (bstate.missing ? " on" : "") + '" id="bMissing" aria-pressed="' + bstate.missing + '"><span class="ck" aria-hidden="true">✓</span>Show missing</button>' : "") +
+      '</div></div><div id="bBody"></div>';
+    renderBinderBody();
+    $("unmatched").hidden = !(bstate.id === "all" && un.length);
+  }
+  function renderBinderBody() {
+    var s = curSet(), sum = s ? setSummary(s) : allSummary(), items = binderItems(s);
+    var pages = chunkPages(items, 16, { html: EMPTY, own: 0, v: 0, empty: 1 }), per = perSpread();
+    if (bstate.jump && bstate.sel) {
+      var ix = -1; items.forEach(function (x, i) { if (x.k === bstate.sel && ix < 0) ix = i; });
+      if (ix >= 0) bstate.at = Math.floor(ix / 16);
+    }
+    bstate.jump = false; bstate.at = clampAt(bstate.at, pages.length);
+    var vis = [].concat.apply([], pages.slice(bstate.at, bstate.at + per)).filter(function (x) { return !x.empty; });
+    var vOwn = vis.filter(function (x) { return x.own; }).length, vVal = vis.reduce(function (a, x) { return a + x.v; }, 0);
+    $("bSub").textContent = (s && s.completeList ? sum.have + " of " + sum.total + " cards" : sum.cards.toLocaleString("en-US") + " card" + (sum.cards === 1 ? "" : "s")) +
+      " · " + money(sum.valueCents) + " · " + pages.length + " page" + (pages.length === 1 ? "" : "s") +
+      (bstate.q ? " · " + items.filter(function (x) { return x.own; }).length + " of yours match “" + bstate.q + "”" : "");
+    var hasMiss = vis.length > vOwn;
+    $("bBody").innerHTML = (items.length ? spreadHTML(pages.map(function (pg) { return pg.map(function (x) { return x.html; }); }), bstate.at, sum.color, 4) +
+      '<p class="caption-line">On ' + (per > 1 ? "these pages" : "this page") + ": " + (hasMiss ? vOwn + " of " + vis.length + " owned" : vOwn + " card" + (vOwn === 1 ? "" : "s")) + " · " + money(vVal) +
+      " · Tap a card to open it" + (hasMiss ? ", tap a gray slot to see what it costs." : ".") + "</p>"
+      : '<p class="empty-msg">' + (D.entries.length ? "Nothing in this binder matches that search." : 'Your collection is empty. <a href="#add" data-go="add">Add your first card</a>.') + "</p>");
+  }
+  function showBinder(arg) {
+    if (arg && arg !== bstate.id) { bstate.id = arg; bstate.at = 0; bstate.q = ""; bstate.sort = arg === "all" ? "value" : "number"; }
+    if (!bstate.id) { bstate.id = "all"; bstate.sort = "value"; }
+    renderBinder();
+  }
+  // Opens a set binder (or "all") with options: q (search), sort, sel (a pocket key to show and ring).
+  function openBinder(id, o) {
+    o = o || {};
+    if (id !== bstate.id) { bstate.at = 0; bstate.q = ""; bstate.sort = id === "all" ? "value" : "number"; }
+    bstate.id = id;
+    if (o.q != null) bstate.q = String(o.q).trim().toLowerCase();
+    if (o.sort) bstate.sort = o.sort;
+    if (o.sel) { bstate.sel = o.sel; bstate.jump = true; }
+    showTab("sets", id, true, true);
+  }
+  // A gray slot: the card's picture and, when TCGdex knows this card id, its market price.
+  function missingPopup(s, i) {
+    var c = s.completeList[i];
+    setZoomImg(c.thumb ? [{ img: c.thumb, thumb: c.thumb, source: "db" }] : [], null);
+    $("zoomInfo").innerHTML = "<h3>" + esc(c.name) + "</h3><div>" + esc(s.name) + " · #" + esc(c.number) + " · not in your collection</div><dl><dt>Market price</dt><dd id=\"missPrice\">Looking it up on TCGdex…</dd></dl>" +
+      '<div class="hint">Set completion lists every missing card in a set with its price.</div>';
     $("zoom").hidden = false;
+    fetch("https://api.tcgdex.net/v2/en/cards/" + encodeURIComponent(c.id)).then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }).then(function (j) {
+      var pp = window.VB.completion && window.VB.completion.pickPrice(j.pricing), el = $("missPrice"); if (!el) return;
+      el.innerHTML = pp ? (pp.cur === "USD" ? money(pp.c) : "€" + (pp.c / 100).toFixed(2)) + " · " + esc(pp.src) + (pp.upd ? " · " + esc(pp.upd) : "") : "TCGdex has no price for this card.";
+    }).catch(function () { var el = $("missPrice"); if (el) el.textContent = "TCGdex doesn't list this card id (" + c.id + "), so no price here."; });
+  }
+  var bview = $("binder");
+  bview.addEventListener("click", function (ev) {
+    var a;
+    if ((a = ev.target.closest("[data-k]"))) { bstate.sel = a.getAttribute("data-k"); showTab("card", bstate.sel, true, true); return; }
+    if ((a = ev.target.closest("[data-miss]"))) { missingPopup(curSet(), +a.getAttribute("data-miss")); return; }
+    if ((a = ev.target.closest("#bMissing"))) { bstate.missing = !bstate.missing; a.classList.toggle("on", bstate.missing); a.setAttribute("aria-pressed", bstate.missing); bstate.at = 0; renderBinderBody(); }
   });
+  bview.addEventListener("input", function (ev) { if (ev.target.id === "bFind") { bstate.q = ev.target.value.trim().toLowerCase(); bstate.at = 0; renderBinderBody(); } });
+  bview.addEventListener("change", function (ev) { if (ev.target.id === "bSort") { bstate.sort = ev.target.value; bstate.at = 0; renderBinderBody(); } });
+  bindPager(bview, function () { return bstate.at; }, function (at) { bstate.at = at; renderBinderBody(); });
   $("zoom").addEventListener("click", function () { $("zoom").hidden = true; });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape") $("zoom").hidden = true; });
 
-  // ---- unmatched + footer ----
+  // ---- unmatched (shown under the All cards binder) + footer ----
   var un = D.entries.filter(function (e) { return !e.match; });
   if (un.length) {
     $("unmatched").innerHTML = "<h2>Not matched (" + un.length + ")</h2><p>These rows are in the export but weren't found in the Pokémon TCG API or TCGdex yet, usually because the cards are too new.</p>" +
@@ -304,7 +325,6 @@
     "Where that exact price doesn't exist the card shows a labelled PriceCharting price from your export (the row price ÷ quantity, not condition-adjusted) or no price; nothing is converted or borrowed from another condition. Card images and set lists come from the Pokémon TCG API and TCGdex. " +
     (costRows.length ? "Cost basis is tracked on " + costRows.length + " entries: " + (gain >= 0 ? "+" : "−") + money(Math.abs(gain)) + " against current value." : "");
 
-  render();
 
   // ---- Pokédex tabs: one 4x4 binder per region, in National Dex order, one face card per species ----
   // Face card = your saved pick if it is still in the collection, otherwise the most valuable per card.
@@ -356,56 +376,89 @@
   var PIN = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M16 3l5 5-3 1-4 4 1 5-2 2-4-4-5 5-1-1 5-5-4-4 2-2 5 1 4-4z"/></svg>';
   var pad3 = function (n) { return "#" + String(n).padStart(3, "0"); };
   function slotHTML(k, sub) {
-    var dexNo = pad3(k.dex), subTag = sub ? chip(esc(sub), "subreg") : "";
+    var dexNo = pad3(k.dex), subTag = sub ? '<span class="vsubreg">' + esc(sub) + "</span>" : "";
     if (!k.cards.length) {
-      return '<div class="pocket kslot missing"><img class="art" src="' + esc(k.art) + '" alt="">' +
-        capHTML({ name: k.name, chips: [chip(dexNo, "dexno"), subTag], line2: "missing" }) + "</div>";
+      return '<div class="vslot miss dex" data-find="' + k.dex + '" title="' + esc(dexNo + " " + k.name + " · not owned") + '"><img class="sil" loading="lazy" src="' + esc(k.art) + '" alt="">' +
+        '<span class="mno">' + dexNo + '</span><span class="mnm">' + esc(k.name) + "</span>" + subTag + "</div>";
     }
-    var r = resolve(k), e = D.entries[r.idx], m = e.match;
-    var img = imgTag(e.images, { alt: e.name, art: k.art });
-    var others = k.cards.length - 1;
-    return '<div class="pocket kslot' + (r.manual ? " picked" : "") + pcCls(e.images) + '" data-dex="' + k.dex + '">' + img +
-      (others ? '<button class="cyc prev" data-cycle="-1" title="Previous card" aria-label="Previous card">‹</button>' +
-        '<button class="cyc next" data-cycle="1" title="Next card" aria-label="Next card">›</button>' : "") +
-      capHTML({ name: e.name, variant: e.variant, price: money(e.unitCents), pc: true,
-        chips: [chip(dexNo, "dexno"), subTag, r.manual ? chip(PIN, "pin", "Your pick (not the most valuable)") : "", gradeChip(e), priceChips([e]), others ? chip("+" + others, "qty", others + " other card" + (others === 1 ? "" : "s")) : ""],
-        line2: e.console.replace(/^Pokemon /, "") + " #" + e.number }) + "</div>";
+    var r = resolve(k), e = D.entries[r.idx], others = k.cards.length - 1;
+    return '<div class="vslot own dex kslot' + (r.manual ? " picked" : "") + pcCls(e.images) + '" role="button" tabindex="0" data-dex="' + k.dex + '" title="' +
+      esc(dexNo + " " + k.name + " · " + e.product + " · " + e.console.replace(/^Pokemon /, "") + " · " + money(e.unitCents)) + '">' +
+      imgTag(e.images, { lazy: true, alt: e.name, art: k.art }) + '<span class="dexno">' + dexNo + "</span>" +
+      (others ? '<span class="plusn" title="' + others + " other card" + (others === 1 ? "" : "s") + ' of this Pokémon">+' + others + "</span>" : "") +
+      (r.manual ? '<span class="vpin" title="Your pick (not the most valuable)">' + PIN + "</span>" : "") + subTag +
+      (others ? '<button class="cyc prev" data-cycle="-1" title="Previous card" aria-label="Previous card">‹</button><button class="cyc next" data-cycle="1" title="Next card" aria-label="Next card">›</button>' : "") + "</div>";
   }
-  function summaryHTML() {
-    var all = { got: 0, n: 0, val: 0 };
-    var cells = REG.map(function (r) {
-      var s = regionStats(r); all.got += s.got; all.n += s.n; all.val += s.val;
-      return '<button class="reg' + (r === curReg ? " on" : "") + '" data-region="' + r.key + '" title="' + esc(r.name + " · #" + r.start + "–" + r.end + (r.note ? " · " + r.note : "")) + '">' +
-        '<span class="rn">' + esc(r.name) + '</span><span class="rc">' + s.got + " / " + s.n + '</span><span class="bar"><i style="width:' + s.pct + '%"></i></span></button>';
-    }).join("");
-    return '<div class="regions" role="tablist" aria-label="Region">' + cells +
-      '<div class="reg all"><span class="rn">All regions</span><span class="rc">' + all.got + " / " + all.n + '</span><span class="rv">' + money(all.val) + "</span></div></div>";
+  var dexAt = 0, flashDex = null;
+  function totalGot() { return DEX.filter(function (k) { return k.cards.length; }).length; }
+  // Region tiles: buttons on the Pokédex (data-region), links on the Binders list (link = true).
+  function regionTiles(link) {
+    var C = 2 * Math.PI * 26;
+    return '<div class="rtiles"' + (link ? "" : ' role="tablist" aria-label="Region"') + ">" + REG.map(function (r) {
+      var s = regionStats(r), on = !link && r === curReg, pct = s.n ? Math.round(100 * s.got / s.n) : 0;
+      var attrs = link ? '<a class="rtile" href="' + dexHash(r) + '" data-go="dex/' + r.key + '"' : '<button type="button" role="tab" class="rtile' + (on ? " on" : "") + '" aria-selected="' + on + '" data-region="' + r.key + '"';
+      return attrs + ' style="--rc:' + (REGION_COLORS[r.key] || "#3A3F47") + '" title="' + esc(r.name + " · " + pad3(r.start) + "–" + pad3(r.end) + (r.note ? " · " + r.note : "")) + '">' +
+        '<span class="rring"><svg viewBox="0 0 64 64" aria-hidden="true"><circle class="rt" cx="32" cy="32" r="26"/>' +
+        (s.got ? '<circle class="rp" cx="32" cy="32" r="26" stroke-dasharray="' + (C * s.got / s.n).toFixed(2) + " " + C.toFixed(2) + '"/>' : "") + "</svg><b>" + pct + "%</b></span>" +
+        '<span class="rname">' + esc(r.name) + '</span><span class="rcount">' + s.got + " / " + s.n + "</span>" + (link ? "</a>" : "</button>");
+    }).join("") + "</div>";
   }
-  function regionHTML(r) {
+  function regionBody(r) {
     var s = regionStats(r), sub = r.sub;
-    var slots = DEX.slice(r.start - 1, r.end).map(function (k) { return slotHTML(k, sub && k.dex >= sub.start && k.dex <= sub.end ? sub.name : ""); });
-    var pages = "", pg = 0;
-    for (var i = 0; i < slots.length; i += 16) {
-      var chunk = slots.slice(i, i + 16);
-      while (chunk.length < 16) chunk.push('<div class="pocket empty"></div>');
-      pages += '<div class="page"><div class="grid g4">' + chunk.join("") + '</div><span class="page-no">' + (++pg) + " · #" + (r.start + i) + "–" + Math.min(r.start + i + 15, r.end) + "</span></div>";
-    }
-    return summaryHTML() + '<section class="set"><div class="set-head"><h2>' + esc(r.name) + ' Pokédex</h2><span class="meta"><b style="color:var(--ink)">' + s.got +
-      " / " + s.n + "</b> collected (" + s.pct + "%) · #" + r.start + "–" + r.end + ' · cards in binder <span class="val">' + money(s.val) + "</span> · " +
-      (s.manual ? s.manual + " pinned pick" + (s.manual === 1 ? "" : "s") + ", rest most valuable" : "most valuable card per species") + ", per-card price" +
-      (r.note ? ' · <span class="rnote">' + esc(r.note) + "</span>" : "") + "</span>" +
-      '<span class="kactions"><button class="btn" data-act="export" title="Download your picks (all regions) as picks.json">Export picks</button>' +
-      '<button class="btn" data-act="import" title="Load a picks.json file">Import picks</button>' +
-      '<input type="file" id="picksFile" accept=".json,application/json" hidden></span>' +
+    var cells = DEX.slice(r.start - 1, r.end).map(function (k) { return slotHTML(k, sub && k.dex >= sub.start && k.dex <= sub.end ? sub.name : ""); });
+    var pages = chunkPages(cells, 16, EMPTY);
+    dexAt = clampAt(dexAt, pages.length);
+    return regionTiles() + '<div class="rhead"><h2>' + esc(r.name) + " <span>" + s.got + " of " + s.n + " · " + pad3(r.start) + "–" + pad3(r.end) + (r.note ? " · " + esc(r.note) : "") + "</span></h2>" +
+      '<span class="rlinks"><button type="button" class="link" data-act="export" title="Download your picks (all regions) as picks.json">Export picks</button>' +
+      '<button type="button" class="link" data-act="import" title="Load a picks.json file">Import picks</button><input type="file" id="picksFile" accept=".json,application/json" hidden></span></div>' +
       (storageOK ? "" : '<div class="warn">This browser is not saving picks for local files. Use Export picks, then drop the file at data/picks.json and rebuild.</div>') +
-      '<div class="progress"><i style="width:' + s.pct + '%"></i></div></div><div class="pages">' + pages + "</div></section>";
+      spreadHTML(pages, dexAt, REGION_COLORS[r.key] || "#3A3F47", 4) +
+      '<p class="footnote">+1 means you own other cards of that Pokémon. Open a slot to pick which one shows.</p>';
   }
   var openDex = null, dexBuilt = false;
-  function refreshDex() { $("dexView").innerHTML = regionHTML(curReg); dexBuilt = true; if (openDex) openSlot(openDex); }
+  function refreshDex() {
+    if (!$("dexBody")) {
+      $("dexView").innerHTML = '<div class="phead"><div><h1 class="title">Pokédex</h1><p class="subl"><b>' + totalGot().toLocaleString("en-US") + "</b> of " + DEX.length.toLocaleString("en-US") +
+        ' species. Each slot shows your best card of that Pokémon.</p></div>' + searchPill("dexFind", "Find a Pokémon or #") + '</div><div id="dexBody"></div>';
+    }
+    $("dexBody").innerHTML = regionBody(curReg); dexBuilt = true;
+    if (flashDex) { var el = $("dexBody").querySelector('[data-dex="' + flashDex + '"],[data-find="' + flashDex + '"]'); if (el) el.classList.add("flash"); flashDex = null; }
+    if (openDex) openSlot(openDex);
+  }
   function showRegion(key, scroll) {
-    curReg = regByKey[key] || REG[0]; refreshDex();
-    try { history.replaceState(null, "", curReg === REG[0] ? "#pokedex" : "#pokedex-" + curReg.key); } catch (err) {}
+    var r = regByKey[key] || REG[0]; if (r !== curReg) dexAt = 0;
+    curReg = r; refreshDex();
+    try { history.replaceState(null, "", dexHash(curReg)); } catch (err) {}
     if (scroll) window.scrollTo({ top: 0 });
+  }
+  function dexHash(r) { return r === REG[0] ? "#pokedex" : "#pokedex-" + r.key; }
+  // Shows the region and page that hold this National Dex number, with the slot highlighted.
+  function placeDex(d) {
+    var r = REG.filter(function (x) { return d >= x.start && d <= x.end; })[0]; if (!r) return null;
+    curReg = r; dexAt = Math.floor((d - r.start) / 16); flashDex = d; return r;
+  }
+  function dexJump(d) { var r = placeDex(d); if (r) showTab("dex", r.key, true, true); }
+  function findSpecies(q) {
+    q = String(q || "").trim().toLowerCase().replace(/^#/, "");
+    if (!q) return null;
+    if (/^\d+$/.test(q)) return +q >= 1 && +q <= DEX.length ? +q : null;
+    var hit = DEX.filter(function (k) { return k.name.toLowerCase().indexOf(q) === 0; })[0] || DEX.filter(function (k) { return k.name.toLowerCase().indexOf(q) >= 0; })[0];
+    return hit ? hit.dex : null;
+  }
+  $("dexView").addEventListener("input", function (ev) {
+    if (ev.target.id !== "dexFind") return;
+    var d = findSpecies(ev.target.value); if (!d) return;
+    placeDex(d); refreshDex();
+    try { history.replaceState(null, "", dexHash(curReg)); } catch (err) {}
+  });
+  bindPager($("dexView"), function () { return dexAt; }, function (at) { dexAt = at; refreshDex(); });
+  function dexSummaries() {
+    return REG.map(function (r) {
+      var s = regionStats(r), best = null;
+      DEX.slice(r.start - 1, r.end).forEach(function (k) { if (!k.cards.length) return; var e = D.entries[resolve(k).idx]; if (e.images && e.images.length && (!best || e.unitCents > best.unitCents)) best = e; });
+      return { id: "dex:" + r.key, kind: "dex", key: r.key, name: r.name + " Pokédex", region: r.name, color: REGION_COLORS[r.key] || "#3A3F47", have: s.got, total: s.n, pct: s.got / s.n,
+        valueCents: s.val, cover: best ? best.images : null, line: s.got + " of " + s.n + " species", go: "dex/" + r.key };
+    });
   }
   function openSlot(dex) {
     openDex = dex;
@@ -471,20 +524,48 @@
     };
     fr.readAsText(ev.target.files[0]);
   });
-  // ---- tabs: each tab owns one or more <main> views; feature scripts register more through VB.registerTab ----
-  var VIEWS = { sets: ["binder", "unmatched"], dex: ["dexView"] }, EXT = {};
-  function showTab(tab, regionKey, scroll) {
-    if (!VIEWS[tab]) tab = "sets";
-    document.querySelectorAll(".tabs button").forEach(function (x) { x.classList.toggle("on", x.getAttribute("data-tab") === tab); });
+  // ---- tabs and routes: each tab owns a <main>; feature scripts register more through VB.registerTab ----
+  // #home, #binders, #binder/<set key | all>, #mybinder/<id>, #card/<pocket key>, #pokedex[-region], #value, #set-completion, #add
+  var VIEWS = { sets: ["binder"], dex: ["dexView"] }, EXT = { sets: { show: showBinder, hash: "binder" } };
+  var NAV = { sets: "binders", mybinder: "binders", card: "binders" };  // pages without their own sidebar item
+  var curTab = null, curArg = null;
+  function showTab(tab, arg, scroll, push) {
+    if (!VIEWS[tab]) tab = VIEWS.home ? "home" : "sets";
+    curTab = tab; curArg = arg == null || arg === "" ? null : arg;
+    var nav = NAV[tab] || tab;
+    document.querySelectorAll(".tabs button").forEach(function (x) { var on = x.getAttribute("data-tab") === nav; x.classList.toggle("on", on); x.setAttribute("aria-selected", on); });
     Object.keys(VIEWS).forEach(function (t) { VIEWS[t].forEach(function (id) { if ($(id)) $(id).hidden = t !== tab; }); });
-    document.querySelectorAll(".sets-only").forEach(function (x) { x.style.display = tab === "sets" ? "" : "none"; });
-    if (tab === "dex") showRegion(regionKey || curReg.key, false);
-    else if (EXT[tab]) { EXT[tab].show(); try { history.replaceState(null, "", "#" + EXT[tab].hash); } catch (err) {} }
-    else try { history.replaceState(null, "", "#"); } catch (err) {}
+    $("unmatched").hidden = true; $("zoom").hidden = true;
+    $("foot").hidden = tab !== "sets" && tab !== "value";
+    var h = tab === "dex" ? dexHash(regByKey[curArg] || curReg) : "#" + EXT[tab].hash + (curArg != null ? "/" + encodeURIComponent(curArg) : "");
+    try { if (push && location.hash !== h) history.pushState(null, "", h); else history.replaceState(null, "", h); } catch (err) {}
+    if (tab === "dex") showRegion(curArg || curReg.key, false);
+    else EXT[tab].show(curArg);
     if (scroll) window.scrollTo({ top: 0 });
   }
+  // tab is a tab name ("sets", "dex") or its hash ("binder")
+  function go(tab, arg) {
+    if (!VIEWS[tab]) tab = Object.keys(EXT).filter(function (t) { return EXT[t].hash === tab; })[0] || tab;
+    showTab(tab, arg, true, true);
+  }
   document.querySelector(".tabs").addEventListener("click", function (ev) {
-    var b = ev.target.closest("button[data-tab]"); if (b) showTab(b.getAttribute("data-tab"), null, true);
+    var b = ev.target.closest("button[data-tab]"); if (b) go(b.getAttribute("data-tab"), null);
+  });
+  // data-go="tab" or "tab/arg" on any link or button
+  document.addEventListener("click", function (ev) {
+    var a = ev.target.closest("[data-go]"); if (!a) return;
+    ev.preventDefault();
+    var g = a.getAttribute("data-go"), i = g.indexOf("/");
+    go(i < 0 ? g : g.slice(0, i), i < 0 ? null : g.slice(i + 1));
+  });
+  document.addEventListener("keydown", function (ev) {
+    var t = ev.target;
+    if ((ev.key === "Enter" || ev.key === " ") && t.getAttribute && t.getAttribute("role") === "button" && t.tagName !== "BUTTON") { ev.preventDefault(); t.click(); }
+  });
+  var lastPer = perSpread();
+  window.addEventListener("resize", function () {
+    var p = perSpread(); if (p === lastPer) return; lastPer = p;
+    if (curTab === "dex") refreshDex(); else if (curTab && EXT[curTab]) EXT[curTab].show(curArg);
   });
 
   // Images found after the page loaded (the hosted site's image fill), by row key: fill in rows that had none
@@ -497,28 +578,62 @@
       if (!e.images) e.images = [];
       Array.prototype.push.apply(e.images, im); n++;
     });
-    var on = document.querySelector(".tabs button.on"), tab = on ? on.getAttribute("data-tab") : "sets";
-    if (n && tab === "sets") render();
-    else if (n && tab === "dex") showRegion(curReg.key, false);
-    else if (n && EXT[tab] && tab !== "account" && tab !== "admin") EXT[tab].show();
+    if (n && curTab === "dex") refreshDex();
+    else if (n && curTab && EXT[curTab] && curTab !== "account" && curTab !== "admin") EXT[curTab].show(curArg);
     return n;
   }
 
-  // Shared helpers for the feature scripts (binders.js, ...), which load after this file.
+  // Inline SVG line chart with a filled area (no libraries). pts = [{date: "YYYY-MM-DD", y}], fmt formats y values.
+  var fmtDate = function (d) { var t = new Date(d + "T12:00:00"); return isNaN(t) ? d : t.toLocaleDateString("en-US", { month: "short", day: "numeric" }); };
+  function lineChart(pts, fmt, label, o) {
+    o = o || {};
+    var W = o.w || 720, Hh = o.h || 240, L = o.axis === false ? 6 : 56, R = 10, Tp = 14, B = o.axis === false ? 8 : 30;
+    var ts = pts.map(function (p) { return Date.parse(p.date + "T12:00:00"); });
+    var t0 = ts[0], t1 = ts[ts.length - 1], span = t1 - t0 || 1;
+    var ys = pts.map(function (p) { return p.y; }), lo = Math.min.apply(null, ys), hi = Math.max.apply(null, ys);
+    if (hi === lo) { hi += Math.max(1, hi * 0.05); lo = Math.max(0, lo - Math.max(1, lo * 0.05)); }
+    var padY = (hi - lo) * 0.12; lo = Math.max(0, lo - padY); hi += padY;
+    var X = function (t) { return pts.length === 1 ? L + (W - L - R) / 2 : L + (W - L - R) * (t - t0) / span; };
+    var Y = function (y) { return Tp + (Hh - Tp - B) * (1 - (y - lo) / (hi - lo)); };
+    var grid = "", xl = "", i;
+    if (o.axis !== false) {
+      for (i = 0; i <= 3; i++) { var gy = lo + (hi - lo) * i / 3; grid += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(gy).toFixed(1) + '" y2="' + Y(gy).toFixed(1) + '" class="gl"/><text x="' + (L - 8) + '" y="' + (Y(gy) + 4).toFixed(1) + '" class="ya">' + esc(fmt(gy)) + "</text>"; }
+      var lastX = -1e9, xs = pts.map(function (p, j) { return X(ts[j]); });
+      pts.forEach(function (p, j) {
+        var x = xs[j], end = j === pts.length - 1;
+        if (x - lastX < 56 || (!end && xs[pts.length - 1] - x < 56)) return;  // labels need about 56 units each
+        lastX = x; xl += '<text x="' + x.toFixed(1) + '" y="' + (Hh - 8) + '" class="xa">' + esc(fmtDate(p.date)) + "</text>";
+      });
+    }
+    var path = pts.map(function (p, j) { return (j ? "L" : "M") + X(ts[j]).toFixed(1) + " " + Y(p.y).toFixed(1); }).join(" ");
+    var area = pts.length > 1 ? '<path class="area" d="' + path + " L" + X(t1).toFixed(1) + " " + (Hh - B) + " L" + X(t0).toFixed(1) + " " + (Hh - B) + ' Z"/>' : "";
+    var dots = pts.map(function (p, j) { return '<circle cx="' + X(ts[j]).toFixed(1) + '" cy="' + Y(p.y).toFixed(1) + '" r="' + (j === pts.length - 1 ? 5 : 3.5) + '"><title>' + esc(fmtDate(p.date) + ": " + fmt(p.y)) + "</title></circle>"; }).join("");
+    return '<svg class="lchart" viewBox="0 0 ' + W + " " + Hh + '" role="img" aria-label="' + esc(label) + '"><defs><linearGradient id="lcfill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#2347E8" stop-opacity=".22"/><stop offset="1" stop-color="#2347E8" stop-opacity="0"/></linearGradient></defs>' +
+      grid + area + '<path class="line" d="' + path + '"/>' + dots + xl + "</svg>";
+  }
+
+  // Shared helpers for the feature scripts (binders.js, home.js, ...), which load after this file.
   window.VB = {
-    capHTML: capHTML, chip: chip, gradeChip: gradeChip, priceChips: priceChips, priceDetail: priceDetail,
+    capHTML: capHTML, chip: chip, gradeChip: gradeChip, priceChips: priceChips, priceDetail: priceDetail, WEAR: WEAR,
     D: D, $: $, money: money, esc: esc, numKey: numKey, imgTag: imgTag, placeholder: placeholder, addImages: addImages, pcCls: pcCls, firstSrc: firstSrc, setZoomImg: setZoomImg,
-    DEX: DEX, byEntryKey: byEntryKey, byPcId: byPcId, setsByKey: setsByKey, showTab: showTab,
+    DEX: DEX, REG: REG, byEntryKey: byEntryKey, byPcId: byPcId, setsByKey: setsByKey, showTab: showTab, go: go,
+    pockets: pockets, pocketByKey: byKey, colorFor: colorFor, REGION_COLORS: REGION_COLORS, setSummary: setSummary, allSummary: allSummary, dexSummaries: dexSummaries, regionTiles: regionTiles, totalGot: totalGot,
+    dexFace: function (d) { var k = DEX[d - 1]; return k && k.cards.length ? resolve(k).idx : null; }, dexJump: dexJump, pad3: pad3,
+    openBinder: openBinder, searchPill: searchPill, spreadHTML: spreadHTML, chunkPages: chunkPages, bindPager: bindPager, clampAt: clampAt, perSpread: perSpread,
+    lineChart: lineChart, fmtDate: fmtDate,
     registerTab: function (tab, viewId, show, hash) { VIEWS[tab] = [viewId]; EXT[tab] = { show: show, hash: hash || tab }; }
   };
 
-  // #pokedex = Kanto (kept from the Kanto-only version), #pokedex-johto, ...; other tabs use their own hash (#binders, ...).
+  // #pokedex = Kanto (kept from the Kanto-only version), #pokedex-johto, ...; other tabs use their own hash.
   // Runs on DOMContentLoaded, i.e. after the feature scripts below this one have registered their tabs.
   function route() {
     var hm = /^#pokedex(?:-([a-z]+))?$/.exec(location.hash);
     if (hm) { showTab("dex", hm[1] && regByKey[hm[1]] ? hm[1] : REG[0].key, false); return; }
-    var h = location.hash.slice(1);
-    Object.keys(EXT).forEach(function (t) { if (EXT[t].hash === h) showTab(t, null, false); });
+    var h = location.hash.slice(1), cut = h.indexOf("/"), head = cut < 0 ? h : h.slice(0, cut), arg = null;
+    if (cut >= 0) { try { arg = decodeURIComponent(h.slice(cut + 1)); } catch (err) { arg = h.slice(cut + 1); } }
+    var tab = Object.keys(EXT).filter(function (t) { return EXT[t].hash === head; })[0];
+    showTab(tab || "home", arg, false);
   }
+  window.addEventListener("popstate", route);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", route); else setTimeout(route, 0);
 })();

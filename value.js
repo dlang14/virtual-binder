@@ -8,30 +8,9 @@
   var pct = function (now, was) { if (!was) return now ? "new" : "0%"; var p = 100 * (now - was) / was; return (p > 0 ? "+" : p < 0 ? "−" : "") + Math.abs(p).toFixed(Math.abs(p) < 10 ? 1 : 0) + "%"; };
   var cls = function (c) { return c > 0 ? "up" : c < 0 ? "down" : ""; };
   var fmtDate = function (d) { var t = new Date(d + "T12:00:00"); return isNaN(t) ? d : t.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); };
-
-  // Inline SVG line chart (no libraries). pts = [{date, y}], fmt formats y values.
-  function chart(pts, fmt, label) {
-    var W = 640, Hh = 240, L = 62, R = 20, T = 18, B = 36;
-    var ts = pts.map(function (p) { return Date.parse(p.date + "T12:00:00"); });
-    var t0 = ts[0], t1 = ts[ts.length - 1], span = t1 - t0 || 1;
-    var ys = pts.map(function (p) { return p.y; }), lo = Math.min.apply(null, ys), hi = Math.max.apply(null, ys);
-    if (hi === lo) { hi += Math.max(1, hi * 0.05); lo = Math.max(0, lo - Math.max(1, lo * 0.05)); }
-    var padY = (hi - lo) * 0.1; lo = Math.max(0, lo - padY); hi += padY;
-    var X = function (t) { return pts.length === 1 ? L + (W - L - R) / 2 : L + (W - L - R) * (t - t0) / span; };
-    var Y = function (y) { return T + (Hh - T - B) * (1 - (y - lo) / (hi - lo)); };
-    var grid = "", i;
-    for (i = 0; i <= 4; i++) {
-      var gy = lo + (hi - lo) * i / 4;
-      grid += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(gy).toFixed(1) + '" y2="' + Y(gy).toFixed(1) + '" class="gl"/>' +
-        '<text x="' + (L - 8) + '" y="' + (Y(gy) + 4).toFixed(1) + '" class="ya">' + esc(fmt(gy)) + "</text>";
-    }
-    var step = Math.max(1, Math.ceil(pts.length / 8)), xl = "";
-    pts.forEach(function (p, j) { if (j % step === 0 || j === pts.length - 1) xl += '<text x="' + X(ts[j]).toFixed(1) + '" y="' + (Hh - 12) + '" class="xa">' + esc(fmtDate(p.date)) + "</text>"; });
-    var path = pts.map(function (p, j) { return (j ? "L" : "M") + X(ts[j]).toFixed(1) + " " + Y(p.y).toFixed(1); }).join(" ");
-    var area = pts.length > 1 ? '<path class="area" d="' + path + " L" + X(t1).toFixed(1) + " " + (Hh - B) + " L" + X(t0).toFixed(1) + " " + (Hh - B) + ' Z"/>' : "";
-    var dots = pts.map(function (p, j) { return '<circle cx="' + X(ts[j]).toFixed(1) + '" cy="' + Y(p.y).toFixed(1) + '" r="4"><title>' + esc(fmtDate(p.date) + ": " + fmt(p.y)) + "</title></circle>"; }).join("");
-    return '<svg class="vchart" viewBox="0 0 ' + W + " " + Hh + '" role="img" aria-label="' + esc(label) + '">' + grid + area + '<path class="line" d="' + path + '"/>' + dots + xl + "</svg>";
-  }
+  var BASIS = function (b) { return b === "pricecharting" ? "PriceCharting" : "TCGplayer per condition"; };
+  var RANGES = [["1w", "1W", 7], ["1m", "1M", 30], ["all", "All", 0]];
+  var range = "all";
 
   // Pair this build's rows with the previous snapshot's by stable row key; rows whose details changed
   // between exports are paired by PriceCharting id + grade so they don't show up as removed + new.
@@ -50,64 +29,83 @@
     out.changed = pairs.map(function (p) { return { was: p[0], now: p[1], d: p[1].u - p[0].u }; }).filter(function (c) { return c.d !== 0; });
     return out;
   }
-  function thumb(x) {
-    var e = x.e;
+  function thumb(e) {
     return e && e.images && e.images[0] ? '<img src="' + esc(e.images[0].thumb) + '" alt="" loading="lazy">' : '<span class="vph" title="No image yet"></span>';
   }
-  function moverRows(list) {
-    if (!list.length) return '<tr><td colspan="5" class="none">None.</td></tr>';
-    return list.map(function (c) {
-      return '<tr><td class="th">' + thumb(c.now) + "</td><td>" + esc(c.now.n) + '<div class="sub">' + esc(c.now.s.replace(/^Pokemon /, "")) + (c.now.g !== "Raw" ? " · " + esc(c.now.g) : "") + "</div></td>" +
-        '<td class="r">' + money(c.was.u) + " → " + money(c.now.u) + '</td><td class="r ' + cls(c.d) + '">' + signed(c.d) + '</td><td class="r ' + cls(c.d) + '">' + pct(c.now.u, c.was.u) + "</td></tr>";
-    }).join("");
+  function pocketOf(e) { return e && e.match ? VB.pocketByKey[e.console + "|" + e.match.id + "|" + (e.variant || "") + "|" + e.grade] : null; }
+  function rangePoints(S, curIdx) {
+    var cur = S[curIdx], days = RANGES.filter(function (r) { return r[0] === range; })[0][2];
+    if (!days) return S.slice(0, curIdx + 1);
+    var cut = Date.parse(cur.date + "T12:00:00") - days * 86400e3, start = 0;
+    S.forEach(function (x, i) { if (i <= curIdx && Date.parse(x.date + "T12:00:00") <= cut) start = i; });  // the last snapshot on or before the cutoff is the baseline
+    return S.slice(start, curIdx + 1);
   }
-  function listRows(list, showThumb) {
-    if (!list.length) return '<tr><td colspan="4" class="none">None.</td></tr>';
-    return list.slice().sort(function (a, b) { return b.v - a.v; }).map(function (x) {
-      return '<tr><td class="th">' + (showThumb ? thumb(x) : "") + "</td><td>" + esc(x.n) + '<div class="sub">' + esc(String(x.s).replace(/^Pokemon /, "")) + (x.g && x.g !== "Raw" ? " · " + esc(x.g) : "") + "</div></td>" +
-        '<td class="r">' + (x.q > 1 ? "×" + x.q : "") + '</td><td class="r">' + money(x.v) + "</td></tr>";
-    }).join("");
+  function binderBars() {
+    var sets = D.sets.map(VB.setSummary).filter(function (b) { return b.valueCents > 0; }).sort(function (a, b) { return b.valueCents - a.valueCents; });
+    var top = sets.slice(0, 6), rest = sets.slice(6), max = top.length ? top[0].valueCents : 1;
+    if (!top.length) return "";
+    return '<div class="mvb"><h3>Most valuable binders</h3><div class="bars">' + top.map(function (b) {
+      return '<a class="bar" href="#' + esc(b.go) + '" data-go="' + esc(b.go) + '" title="' + esc(b.name + " · " + money(b.valueCents)) + '"><i style="height:' + Math.max(4, Math.round(100 * b.valueCents / max)) + "%;background:" + b.color + '"></i></a>';
+    }).join("") + '</div><ul class="legend">' + top.map(function (b) {
+      return '<li><span class="tick" style="background:' + b.color + '"></span><span class="ln">' + esc(b.name) + "</span><b>" + money(b.valueCents) + "</b></li>";
+    }).join("") + "</ul>" + (rest.length ? '<p class="muted">' + rest.length + " other binder" + (rest.length === 1 ? "" : "s") + " · " + money(rest.reduce(function (a, b) { return a + b.valueCents; }, 0)) + "</p>" : "") + "</div>";
+  }
+  function moves() {
+    if (!H.prev) return "";
+    var d = diff(), list = d.changed.slice().sort(function (a, b) { return Math.abs(b.d) - Math.abs(a.d); }).slice(0, 6);
+    if (!list.length) return "";
+    return '<section class="panel"><div class="sec-h"><h2>Biggest moves</h2><span class="muted">per card, since ' + esc(fmtDate(H.prev.date)) + " · " + d.changed.length + " price changes</span></div>" +
+      '<table class="vt"><tbody>' + list.map(function (c) {
+        var p = pocketOf(c.now.e), go = p ? ' data-go="card/' + esc(p.key) + '"' : "";
+        return "<tr" + go + '><td class="th">' + thumb(c.now.e) + "</td><td>" + esc(c.now.n) + '<div class="sub">' + esc(c.now.s.replace(/^Pokemon /, "")) + (c.now.g !== "Raw" ? " · " + esc(c.now.g) : "") + "</div></td>" +
+          '<td class="r muted">' + money(c.was.u) + " → " + money(c.now.u) + '</td><td class="r ' + cls(c.d) + '">' + (c.d > 0 ? "▲ " : "▼ ") + money(Math.abs(c.d)) + '</td><td class="r ' + cls(c.d) + '">' + pct(c.now.u, c.was.u) + "</td></tr>";
+      }).join("") + "</tbody></table></section>";
+  }
+  function topCards() {
+    var list = VB.pockets.slice().sort(function (a, b) { return b.unitCents - a.unitCents; });
+    return '<section class="panel"><div class="sec-h"><h2>Top cards</h2><a href="#binder/all" data-act="allvalue">All ' + list.length + " by value</a></div>" +
+      '<table class="vt top"><tbody>' + list.slice(0, 10).map(function (p, i) {
+        var s = VB.setsByKey[p.set], sn = s ? s.name : p.set.replace(/^Pokemon /, "");
+        return '<tr data-go="card/' + esc(p.key) + '"><td class="rk">' + (i + 1) + '</td><td class="th">' + thumb(p) + "</td><td><b>" + esc(p.name) + "</b>" + (p.variant ? " · " + esc(p.variant) : "") +
+          '<div class="sub">' + esc(sn) + (p.match.rarity ? " · " + esc(p.match.rarity) : "") + (p.graded ? " · " + esc(p.grade) : "") + "</div></td>" +
+          '<td class="bn"><span class="tick" style="background:' + VB.colorFor(p.set) + '"></span>' + esc(sn) + '</td><td class="r"><b>' + money(p.unitCents) + "</b>" + (p.qty > 1 ? '<div class="sub">×' + p.qty + "</div>" : "") + "</td></tr>";
+      }).join("") + "</tbody></table></section>";
   }
   function render() {
     var v = $("valueView");
+    var head = '<div class="phead"><div><h1 class="title">Value</h1><p class="subl">TCGplayer market price at each card\'s condition</p></div>' +
+      '<div class="seg range" role="group" aria-label="Range">' + RANGES.map(function (r) { return '<button type="button" data-range="' + r[0] + '" class="' + (range === r[0] ? "on" : "") + '" aria-pressed="' + (range === r[0]) + '">' + r[1] + "</button>"; }).join("") + "</div></div>";
     if (!H || !H.series || !H.series.length) {
-      v.innerHTML = '<div class="bempty"><h2>Value over time</h2><p>This build didn\'t save a value snapshot (it was run with <code>--no-history</code>). Run <code>python3 scripts/build.py</code> to start tracking.</p></div>';
+      v.innerHTML = head + '<section class="panel"><p>This build didn\'t save a value snapshot (it was run with <code>--no-history</code>). Run <code>python3 scripts/build.py</code> to start tracking.</p></section>' + topCards();
       return;
     }
-    var S = H.series, last = S[S.length - 1], curIdx = S.map(function (x) { return x.date; }).indexOf(H.current);
-    var cur = S[curIdx], prevS = curIdx > 0 ? S[curIdx - 1] : null, first = S[0];
-    var stat = function (k, val, sub, c) { return '<div class="stat"><div class="k">' + k + '</div><div class="v ' + (c || "") + '">' + val + '</div><div class="s">' + sub + "</div></div>"; };
-    var head = '<div class="vstats">' +
-      stat("Value on " + esc(fmtDate(cur.date)), money(cur.totalCents), cur.cards + " cards · " + cur.rows + " rows") +
-      (prevS ? stat("Since " + esc(fmtDate(prevS.date)), signed(cur.totalCents - prevS.totalCents), pct(cur.totalCents, prevS.totalCents) + " · cards " + (cur.cards - prevS.cards >= 0 ? "+" : "−") + Math.abs(cur.cards - prevS.cards), cls(cur.totalCents - prevS.totalCents)) : "") +
-      (S.length > 2 ? stat("Since " + esc(fmtDate(first.date)), signed(cur.totalCents - first.totalCents), pct(cur.totalCents, first.totalCents) + " · first snapshot", cls(cur.totalCents - first.totalCents)) : "") +
-      stat("Snapshots", S.length, S.length > 1 ? esc(fmtDate(first.date)) + " – " + esc(fmtDate(last.date)) : "one so far") + "</div>";
-    var html = '<section class="set"><div class="set-head"><h2>Value over time</h2><span class="meta">One snapshot per build day, saved in <code>data/history/' + esc(H.folder) + "/</code>. Each snapshot keeps the prices from that build.</span></div>" + head;
-    if (curIdx !== S.length - 1) html += '<div class="warn">This build was filed under ' + esc(cur.date) + ", but newer snapshots exist; changes are shown against " + (prevS ? esc(prevS.date) : "nothing") + ".</div>";
-    if (prevS && prevS.basis !== cur.basis) html += '<div class="warn">Prices changed source between ' + esc(fmtDate(prevS.date)) + " and " + esc(fmtDate(cur.date)) + " (" + (prevS.basis === "pricecharting" ? "PriceCharting" : "TCGplayer per condition") + " → " + (cur.basis === "pricecharting" ? "PriceCharting" : "TCGplayer per condition") + "), so the change below mostly reflects that switch, not the market.</div>";
-    html += '<div class="vcharts"><div class="vbox"><h3>Total value</h3>' + chart(S.map(function (x) { return { date: x.date, y: x.totalCents }; }), function (c) { return "$" + Math.round(c / 100).toLocaleString("en-US"); }, "Total value over time") + "</div>" +
-      '<div class="vbox"><h3>Card count</h3>' + chart(S.map(function (x) { return { date: x.date, y: x.cards }; }), function (n) { return Math.round(n).toLocaleString("en-US"); }, "Card count over time") + "</div></div>";
-    if (S.length === 1 || !H.prev) {
-      html += '<div class="vnote"><b>This is your first snapshot.</b> Rebuild after your next export (or a later day) to see how your collection\'s value changed, your biggest gainers and losers, and which cards were added or removed. Rebuilding on the same day replaces that day\'s snapshot.</div>';
-    } else {
-      var d = diff();
-      var up = d.changed.filter(function (c) { return c.d > 0; }).sort(function (a, b) { return b.d - a.d; }).slice(0, 10);
-      var down = d.changed.filter(function (c) { return c.d < 0; }).sort(function (a, b) { return a.d - b.d; }).slice(0, 10);
-      var unchanged = D.entries.length - d.added.length - d.changed.length;
-      html += '<p class="vsub">Changes per card since ' + esc(fmtDate(H.prev.date)) + ": " + d.changed.length + " price change" + (d.changed.length === 1 ? "" : "s") + ", " + unchanged + " unchanged, " +
-        d.added.length + " new, " + d.removed.length + " removed. Per-card price = row price ÷ quantity.</p>" +
-        '<div class="vtables"><div class="vbox"><h3>Biggest gainers</h3><table class="vt"><thead><tr><th></th><th>Card</th><th class="r">Per card</th><th class="r">$</th><th class="r">%</th></tr></thead><tbody>' + moverRows(up) + "</tbody></table></div>" +
-        '<div class="vbox"><h3>Biggest losers</h3><table class="vt"><thead><tr><th></th><th>Card</th><th class="r">Per card</th><th class="r">$</th><th class="r">%</th></tr></thead><tbody>' + moverRows(down) + "</tbody></table></div>" +
-        '<div class="vbox"><h3>New cards (' + d.added.length + ')</h3><table class="vt"><thead><tr><th></th><th>Card</th><th class="r">Qty</th><th class="r">Value</th></tr></thead><tbody>' + listRows(d.added, true) + "</tbody></table></div>" +
-        '<div class="vbox"><h3>Removed cards (' + d.removed.length + ')</h3><table class="vt"><thead><tr><th></th><th>Card</th><th class="r">Qty</th><th class="r">Value then</th></tr></thead><tbody>' + listRows(d.removed, false) + "</tbody></table></div></div>";
-    }
-    html += '<div class="vbox"><h3>Snapshots</h3><table class="vt snaps"><thead><tr><th>Date</th><th class="r">Value</th><th class="r">Change</th><th class="r">Cards</th><th class="r">Rows</th></tr></thead><tbody>' +
+    var S = H.series, curIdx = S.map(function (x) { return x.date; }).indexOf(H.current); if (curIdx < 0) curIdx = S.length - 1;
+    var cur = S[curIdx], pts = rangePoints(S, curIdx), base = pts[0];
+    var dv = cur.totalCents - base.totalCents, dc = cur.cards - base.cards;
+    var switched = pts.filter(function (x, i) { return i && x.basis !== pts[i - 1].basis; })[0];
+    var prevOf = switched ? pts[pts.indexOf(switched) - 1] : null;
+    var html = head + '<section class="panel vbig"><div class="vb-l"><div class="pb-k">Collection value · ' + esc(fmtDate(cur.date)) + "</div>" +
+      '<div class="pb-v">' + money(cur.totalCents) + "</div>" +
+      (base !== cur ? '<div class="chg ' + cls(dv) + '">' + (dv > 0 ? "▲ " : dv < 0 ? "▼ " : "") + money(Math.abs(dv)) + " (" + pct(cur.totalCents, base.totalCents) + ") since " + esc(fmtDate(base.date)) +
+        '<span class="muted"> · ' + (dc >= 0 ? dc + " card" + (dc === 1 ? "" : "s") + " added" : -dc + " fewer card" + (dc === -1 ? "" : "s")) + "</span></div>" : '<div class="muted">No earlier snapshot in this range.</div>') +
+      (switched ? '<div class="callout">Prices switched from ' + BASIS(prevOf.basis) + " to " + BASIS(switched.basis) + " on " + esc(fmtDate(switched.date)) + ", so part of this change is that switch, not the market.</div>" : "") +
+      VB.lineChart(pts.map(function (x) { return { date: x.date, y: x.totalCents }; }), function (c) { return "$" + Math.round(c / 100).toLocaleString("en-US"); }, "Collection value over time") +
+      '<p class="muted">' + pts.length + " snapshot" + (pts.length === 1 ? "" : "s") + " · one per build day, saved in <code>data/history/" + esc(H.folder) + "/</code></p></div>" +
+      '<div class="vb-r">' + binderBars() + "</div></section>" +
+      (curIdx !== S.length - 1 ? '<div class="warn">This build was filed under ' + esc(cur.date) + ", but newer snapshots exist.</div>" : "") +
+      moves() + topCards() +
+      '<details class="panel snaps"><summary>All snapshots (' + S.length + ")</summary>" +
+      '<table class="vt"><thead><tr><th>Date</th><th class="r">Value</th><th class="r">Change</th><th class="r">Cards</th><th class="r">Prices</th></tr></thead><tbody>' +
       S.slice().reverse().map(function (x, j, arr) {
         var p = arr[j + 1];
-        return "<tr" + (x.date === H.current ? ' class="cur"' : "") + "><td>" + esc(fmtDate(x.date)) + (x.date === H.current ? " (this build)" : "") + '</td><td class="r">' + money(x.totalCents) + '</td><td class="r ' + (p ? cls(x.totalCents - p.totalCents) : "") + '">' + (p ? signed(x.totalCents - p.totalCents) + " (" + pct(x.totalCents, p.totalCents) + ")" : "—") +
-          '</td><td class="r">' + x.cards + '</td><td class="r">' + x.rows + "</td></tr>";
-      }).join("") + "</tbody></table></div></section>";
+        return "<tr" + (x.date === H.current ? ' class="cur"' : "") + "><td>" + esc(fmtDate(x.date)) + (x.date === H.current ? " (this build)" : "") + '</td><td class="r">' + money(x.totalCents) + '</td><td class="r ' + (p ? cls(x.totalCents - p.totalCents) : "") + '">' +
+          (p ? signed(x.totalCents - p.totalCents) + " (" + pct(x.totalCents, p.totalCents) + ")" : "—") + '</td><td class="r">' + x.cards + '</td><td class="r">' + BASIS(x.basis) + "</td></tr>";
+      }).join("") + "</tbody></table></details>";
     v.innerHTML = html;
   }
+  $("valueView").addEventListener("click", function (ev) {
+    var r = ev.target.closest("[data-range]"); if (r) { range = r.getAttribute("data-range"); render(); return; }
+    if (ev.target.closest('[data-act="allvalue"]')) { ev.preventDefault(); VB.openBinder("all", { sort: "value", q: "" }); }
+  });
   VB.registerTab("value", "valueView", render, "value");
 })();

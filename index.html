@@ -5,64 +5,39 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Virtual Binder</title>
 <link rel="stylesheet" href="styles.css">
-<link rel="stylesheet" href="themes.css">
-<script>
-// Apply the saved theme before first paint (see themes.js). Storage may be blocked on file:// in Safari.
-(function(){var c="original";try{c=localStorage.getItem("vb-theme")||c}catch(e){}
-if(" original auto classic dark holo galaxy trainer contrast ".indexOf(" "+c+" ")<0)c="original";
-var t=c;if(c==="auto")t=window.matchMedia&&matchMedia("(prefers-color-scheme: light)").matches?"classic":"dark";
-var h=document.documentElement;h.setAttribute("data-theme-choice",c);if(t!=="original")h.setAttribute("data-theme",t);})();
-</script>
+<link rel="stylesheet" href="ui.css">
 </head>
 <body>
-<header class="cover">
-  <div class="cover-inner">
-    <div class="title-block">
-      <h1>Virtual Binder</h1>
-      <p class="subtitle" id="subtitle"></p>
-    </div>
-    <div class="stats" id="stats"></div>
-  </div>
-</header>
-
-<nav class="controls">
-  <div class="ctl seg tabs" role="tablist" aria-label="View">
-    <button data-tab="sets" class="on" role="tab">Set binder</button>
+<div class="shell">
+<aside class="side">
+  <a class="logo" href="#home" data-go="home" aria-label="Virtual Binder home"><span class="logo-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="logo-word">Virtual<br>Binder</span></a>
+  <button type="button" class="add-btn" data-go="add"><span aria-hidden="true">+</span> Add cards</button>
+  <nav class="tabs" role="tablist" aria-label="View">
+    <button data-tab="home" class="on" role="tab">Home</button>
+    <button data-tab="binders" role="tab">Binders</button>
     <button data-tab="dex" role="tab">Pokédex</button>
-    <button data-tab="binders" role="tab">My Binders</button>
     <button data-tab="value" role="tab">Value</button>
-    <button data-tab="completion" role="tab">Set Completion</button>
-    <button data-tab="add" role="tab">Add cards</button>
-  </div>
-  <label class="ctl sets-only">
-    <span>Set</span>
-    <select id="setSelect"></select>
-  </label>
-  <div class="ctl seg sort sets-only" role="group" aria-label="Sort">
-    <span>Sort</span>
-    <button data-sort="set" class="on">Set order</button>
-    <button data-sort="value">Value</button>
-  </div>
-  <label class="ctl grow sets-only">
-    <span>Search</span>
-    <input id="search" type="search" placeholder="Name, number, set, variant…" autocomplete="off">
-  </label>
-  <label class="ctl check sets-only">
-    <input id="missingAll" type="checkbox">
-    <span>Show missing cards</span>
-  </label>
-</nav>
+    <button data-tab="completion" role="tab">Set completion</button>
+  </nav>
+  <div class="side-foot" id="sideFoot"></div>
+</aside>
 
-<main id="binder"></main>
+<div class="content">
+<main id="homeView"></main>
+<main id="binder" hidden></main>
 <main id="dexView" hidden></main>
 <main id="bindersView" hidden></main>
+<main id="listView" hidden></main>
+<main id="cardView" hidden></main>
 <main id="valueView" hidden></main>
 <main id="completionView" hidden></main>
 <main id="addView" hidden></main>
 
-<section id="unmatched" class="unmatched"></section>
+<section id="unmatched" class="unmatched" hidden></section>
 
 <footer class="foot" id="foot"></footer>
+</div>
+</div>
 
 <div id="zoom" class="zoom" hidden>
   <div class="zoom-card">
@@ -72,9 +47,10 @@ var h=document.documentElement;h.setAttribute("data-theme-choice",c);if(t!=="ori
 </div>
 
 <script src="binder-data.js"></script>
-<script src="themes.js"></script>
 <script src="app.js"></script>
 <script src="binders.js"></script>
+<script src="home.js"></script>
+<script src="card.js"></script>
 <script src="value.js"></script>
 <script src="completion.js"></script>
 <script src="add.js"></script>
