@@ -6,8 +6,7 @@
 - Home: card, set and value totals, binders to pick up, recently added cards and Pokédex progress by region.
 - Binders: each set is a binder (plus All cards, the Pokédex regions and your own binders), shown as two 4×4 pages with a page slider, **Show missing** and search.
 - Card page: market price at your condition, change since the last snapshot, edit or remove your copies, its Pokédex slot and binders, and your other cards of that Pokémon.
-- Set binder covers show the set's sealed product (from PriceCharting) instead of a card; All cards fans out your top sets' products.
-- Pokédex: region spines with a completion ring and **Find a Pokémon or #**. Value: 1W / 1M / All, most valuable binders, biggest moves and top cards.
+- Pokédex: a row of region tiles (ring, percent, name, owned / total) and **Find a Pokémon or #**. Value: 1W / 1M / All, most valuable binders, biggest moves and top cards.
 - Hosted site: script and stylesheet links carry a content hash, so a deploy is never mixed with cached old files.
 
 - Nightly and manual **Refresh prices** always refetch JustTCG prices (they no longer reuse the 24-hour cache).

@@ -5,12 +5,12 @@ Virtual Binder turns a [PriceCharting](https://www.pricecharting.com/) collectio
 ## Features
 
 - **Home:** your card count, set count and total value, a row of binders to pick up, the cards you added last, and Pokédex progress by region.
-- **Binders:** every set you own cards from is a binder with its sealed product (Elite Trainer Box, booster bundle, box or pack, from PriceCharting) on the cover, plus **All cards** (the whole collection), the Pokédex regions and your own binders. A set binder shows two 4×4 pages at a time with a page slider; each pocket shows the card and its price, and **Show missing** fills in the cards you don't own as gray slots (tap one for its TCGdex price). Sort by card number, value or recently added, and search inside the binder.
+- **Binders:** every set you own cards from is a binder, plus **All cards** (the whole collection), the Pokédex regions and your own binders. A set binder shows two 4×4 pages at a time with a page slider; each pocket shows the card and its price, and **Show missing** fills in the cards you don't own as gray slots (tap one for its TCGdex price). Sort by card number, value or recently added, and search inside the binder.
 - **Card page:** click a card for its market price at your condition, the change since the last snapshot, your copies (condition and quantity), its Pokédex slot and binders, and your other cards of that Pokémon.
-- **Pokédex:** one 4×4 binder per region, picked from colored spines, from Kanto to Paldea (National Dex #1–1025), in dex order.
+- **Pokédex:** one 4×4 binder per region, picked from a row of region tiles, from Kanto to Paldea (National Dex #1–1025), in dex order.
   - Each species shows your most valuable card of that Pokémon from any set.
   - Species you don't have appear as grayed-out official artwork.
-  - Each spine has a ring showing X/N collected. **Find a Pokémon or #** jumps to its slot.
+  - Each tile has a completion ring with the percent, the region name and owned / total. **Find a Pokémon or #** jumps to its slot.
 - **Swap the card in a slot:** click a Pokédex slot to see every card you own of that species, then choose **Use this card**. You can also cycle with the ‹ › arrows. Your choices are pinned, saved in the browser, and can be exported or imported as `picks.json`.
 - **My Binders:** make your own binders, like "Eeveelutions", "Charizards" or "Fire types". See [My Binders](#my-binders).
 - **Value over time:** every build saves a snapshot of your collection's value, so the Value tab can chart it and list your biggest gainers and losers since the last export. PriceCharting doesn't keep that history for you. See [Value over time](#value-over-time).
@@ -328,14 +328,12 @@ index.html          the page
 app.js              set binders, Pokédex, picks, image fallbacks, open-binder pages, routes (#home, #binder/<set>, #card/<key>, ...)
 home.js             Home and the Binders list
 card.js             card page
-set-art.js          a sealed-product photo per set for the covers (scripts/set_art.py writes it)
 binders.js          your own binders (drag-and-drop editor)
 value.js            Value tab (value over time)
 completion.js       Set Completion tab
 styles.css          base component styles
 ui.css              the sidebar look; re-colors the components in styles.css
 scripts/build.py    CSV -> binder-data.js (Python standard library only)
-scripts/set_art.py  finds each set's product photo on PriceCharting for set-art.js
 scripts/imagefill.py  images for cards matched without one, remembered in data/cache/images.json
 scripts/serve.py    local server: the page, the add / edit / remove API, and the rebuild after each change
 scripts/manage/     collection CSV store, the search / add / edit / remove service (no HTTP; an API can wrap it later), set_aliases.json, background rebuild

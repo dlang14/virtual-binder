@@ -1,5 +1,5 @@
-// Home and the Binders list: every binder as a colored cover. Sets show their sealed product, All cards your top
-// sets' products, the Pokédex regions and your own binders their best card. Nothing shown is estimated.
+// Home and the Binders list: every binder as a colored cover (sets, the Pokédex by region, your own binders,
+// and All cards for the whole collection). Everything shown comes from the page data; nothing is estimated.
 (function () {
   "use strict";
   var VB = window.VB; if (!VB) return;
@@ -7,15 +7,9 @@
 
   function custom() { return VB.binders ? VB.binders.list() : []; }
   function thumbOf(srcs) { return srcs && srcs[0] ? srcs[0].thumb || srcs[0].img : ""; }
-  function face(b) {
-    var blank = '<span class="cv-blank">' + esc(b.name) + "</span>";
-    if (b.art) return '<span class="cv-art ' + b.art.kind + '">' + VB.artHTML(b.art) + "</span>" + blank;
-    if (b.arts && b.arts.length) return '<span class="cv-arts n' + b.arts.length + '">' + b.arts.map(function (a) { return '<span class="cv-art product">' + VB.artHTML(a) + "</span>"; }).join("") + "</span>";
-    return b.cover ? '<span class="cv-card"><img loading="lazy" src="' + esc(thumbOf(b.cover)) + '" alt=""></span>' : blank;
-  }
   function coverHTML(b, tag) {
     return '<a class="bcover" href="#' + esc(b.go) + '" data-go="' + esc(b.go) + '" style="--bc:' + b.color + '">' +
-      '<span class="cv3d"><span class="cv-spine"></span>' + face(b) +
+      '<span class="cv3d"><span class="cv-spine"></span>' + (b.cover ? '<span class="cv-card"><img loading="lazy" src="' + esc(thumbOf(b.cover)) + '" alt=""></span>' : '<span class="cv-blank">' + esc(b.name) + "</span>") +
       (tag ? '<span class="cv-tag" title="' + esc(tag.title) + '">' + esc(tag.text) + "</span>" : "") + "</span>" +
       '<span class="cv-name">' + esc(b.name) + '</span><span class="cv-line">' + esc(b.line) + '</span><span class="cv-bar"><i style="width:' + Math.round(100 * Math.min(1, b.pct || 0)) + '%"></i></span></a>';
   }
@@ -69,7 +63,7 @@
 
   // ---- Binders list ----
   function renderList() {
-    var sets = D.sets.map(VB.setSummary), dex = VB.dexSummaries(), mine = custom(), n = sets.length + dex.length + mine.length + 1;
+    var sets = D.sets.map(VB.setSummary), mine = custom(), n = sets.length + VB.REG.length + mine.length + 1;
     var presets = VB.binders ? VB.binders.presets : [];
     $("listView").innerHTML = '<div class="phead"><div><h1 class="title">Binders</h1><p class="subl">' + n + " binders: your own, one per set, and the Pokédex by region.</p></div></div>" +
       '<div class="sec-h"><h2>Your binders</h2></div><div class="covers">' + mine.map(function (b) { return coverHTML(b); }).join("") + NEW + "</div>" +
@@ -77,7 +71,7 @@
       '<div class="sec-h"><h2>Sets</h2><span class="muted">' + sets.length + " sets you own cards from, plus all of them together</span></div>" +
       '<div class="covers">' + coverHTML(VB.allSummary()) + sets.map(function (b) { return coverHTML(b); }).join("") + "</div>" +
       '<div class="sec-h"><h2>Pokédex</h2><span class="muted">' + VB.totalGot() + " of " + VB.DEX.length.toLocaleString("en-US") + " species</span></div>" +
-      '<div class="covers">' + dex.map(function (b) { return coverHTML(b); }).join("") + "</div>";
+      VB.regionTiles(true);
   }
 
   function onClick(ev) {
