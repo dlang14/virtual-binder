@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler as BaseHTTPRequestHandlerBase, Th
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 import serve  # noqa: E402
-from manage import COLUMNS, CollectionService, CsvCollection, Rebuilder, ServiceError, SetAliases, load_aliases, row_keys  # noqa: E402
+from manage import COLUMNS, CollectionService, CsvCollection, Rebuilder, ServiceError, SetAliases, load_aliases, load_printed_numbers, row_keys  # noqa: E402
 from pricing import (CardCatalog, CardRef, Condition, IdRegistry, JustTcgClient, PricingService, ProviderError, TtlCache,  # noqa: E402
                      strip_wear_words)
 from pricing.collection import price_entries  # noqa: E402
@@ -49,6 +49,7 @@ PAGES = {
     "dexcard_en_xx-1.json": tcg("xx-1", "Testmon", "1", "Other Set", 77),
     "dexcard_en_ts-3.json": tcg("ts-3", "Testchu", "3", "Test Set", 30, variants=[variant("normal", 30), variant("reverse", 30)]),
     "dexcard_en_ts-4.json": tcg("ts-4", "Testzam ex", "4", "Test 151", 40, variants=[variant("holo", 40)]),
+    "dexcard_en_tc-8.json": tcg("tc-8", "Testzekrom GX", "008", "Test Classic Collection", 50, variants=[variant("holo", 50, stamp=["30th-anniversary"])]),
 }
 ROW = {"id": "1001", "product-name": "Otherchu #5", "console-name": "Pokemon Test Set", "price-in-pennies": "900",
        "include-string": "Ungraded", "condition-string": "Normal wear", "condition-id": "1", "sku": "", "notes": "LP - corner whitening",
@@ -327,6 +328,36 @@ class Printings(Base):
         self.assertEqual(cm.exception.status, 400)
         self.assertIn("Reverse Holo", str(cm.exception))
         self.assertFalse(os.path.exists(self.csv))
+
+
+class PrintedNumbers(Base):
+    def setUp(self):
+        super().setUp()
+        self.svc.aliases = SetAliases({"Test Classic Collection": "Test Celebration", "Test Celebration": "Test Celebration"})
+        self.svc.printed_numbers = {"tc-8": "33"}
+
+    def test_a_classic_reprint_is_added_under_its_original_number_and_the_main_set(self):
+        self.svc.add("tc-8", "NM")
+        row, = self.rows()
+        self.assertEqual((row["product-name"], row["console-name"]), ("Testzekrom GX #33", "Pokemon Test Celebration"))
+        self.assertEqual(IdRegistry(self.ids).get(CardRef("Testzekrom GX", "33", "Pokemon Test Celebration", None).key)["id"], "50")
+
+    def test_a_card_without_a_printed_number_keeps_its_own(self):
+        self.svc.add("ts-1", "NM")
+        self.assertEqual(self.rows()[0]["product-name"], "Testmon #1")
+
+    def test_the_main_set_is_still_searched_by_its_own_name(self):
+        self.assertEqual(self.svc.aliases.tcgdex_name("Pokemon Test Celebration"), "Pokemon Test Celebration")
+
+    def test_the_committed_30th_classic_collection_is_wired(self):
+        manage = os.path.join(os.path.dirname(serve.__file__), "manage")
+        self.svc.aliases = load_aliases(os.path.join(manage, "set_aliases.json"))
+        printed = load_printed_numbers(os.path.join(manage, "printed_numbers.json"))
+        self.assertEqual(self.svc._console("30th Classic Collection"), "Pokemon 30th Celebration")
+        self.assertEqual(self.svc.aliases.tcgdex_name("Pokemon 30th Celebration"), "Pokemon 30th Celebration")
+        self.assertEqual(sorted(printed), [f"30th-c-{i:03d}" for i in range(1, 31)])
+        self.assertTrue(all(v.isdigit() for v in printed.values()))
+        self.assertEqual((printed["30th-c-004"], printed["30th-c-008"]), ("11", "33"))
 
 
 class Aliases(Base):

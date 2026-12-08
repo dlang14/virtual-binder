@@ -25,6 +25,8 @@ for _stream in (sys.stdout, sys.stderr):
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE = os.path.join(ROOT, "data", "cache")
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "manage", "printed_numbers.json"), encoding="utf-8") as _f:
+    PRINTED_NUMBERS = {k: v for k, v in json.load(_f).items() if not k.startswith("_")}
 os.makedirs(CACHE, exist_ok=True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -381,14 +383,34 @@ def ptcg_set(set_id):
     out.sort(key=lambda c: num_key(c["number"]))
     return out
 
+def ptcg_spellings(name):
+    """The name as given, then the Pokemon TCG API's spelling of EX and GX cards ("Genesect-EX"), which its phrase search needs."""
+    return list(dict.fromkeys([name, re.sub(r" (EX|GX)$", r"-\1", name)]))
+
 def ptcg_search(name, number):
     """Find a card anywhere in the Pokemon TCG API by exact name + printed number."""
-    q = urllib.parse.urlencode({"q": f'name:"{name}" number:{number}', "pageSize": 10,
-                                "select": "id,name,number,images,set", "orderBy": "set.releaseDate"})
-    d = get_json(f"https://api.pokemontcg.io/v2/cards?{q}", f"ptcg_search_{norm_name(name).replace(' ', '_')}_{number}.json")
-    for c in (d or {}).get("data", []):
-        if norm_name(c["name"]) == norm_name(name):
-            return {"id": c["id"], "img": c["images"].get("large"), "thumb": c["images"].get("small")}
+    for i, spelled in enumerate(ptcg_spellings(name)):
+        q = urllib.parse.urlencode({"q": f'name:"{spelled}" number:{number}', "pageSize": 10,
+                                    "select": "id,name,number,images,set", "orderBy": "set.releaseDate"})
+        d = get_json(f"https://api.pokemontcg.io/v2/cards?{q}", f"ptcg_search_{norm_name(name).replace(' ', '_')}_{number}{'_h' * i}.json")
+        for c in (d or {}).get("data", []):
+            if norm_name(c["name"]) == norm_name(name):
+                return {"id": c["id"], "img": c["images"].get("large"), "thumb": c["images"].get("small")}
+    return None
+
+def classic_reprint(cfg, base, num):
+    """(card, confidence, method) for a row that is a classic reprint: the Classic Collection card with this name (and, when
+    two share a name, this printed number), showing the original print's image. None when no classic card fits."""
+    for sid in cfg.get("classic_dex", []):
+        fits = [c for c in dex_set(sid) or [] if name_score(base, c["name"]) >= 0.75 or norm_name(c["name"]) in norm_name(base)]
+        if not fits:
+            continue
+        c = next((c for c in fits if PRINTED_NUMBERS.get(c["id"]) == norm_num(num)), fits[0])
+        match, orig = dict(c), ptcg_search(base, num)
+        if orig:
+            match["img"], match["thumb"] = orig["img"], orig["thumb"]
+            return match, 0.75, f"name in {sid}; image from original print {orig['id']}"
+        return match, 0.6, f"name in {sid}; no image available"
     return None
 
 def dex_set(set_id, lang="en"):
@@ -456,15 +478,16 @@ def image_lookups(pools):
         cfg, m = cfg_of(e), e["match"]
         if not m or m["set"] not in cfg.get("classic_dex", []) or not e["number"]:
             return None
-        q = urllib.parse.urlencode({"q": f'name:"{e["name"]}" number:{e["number"]}', "pageSize": 10,
-                                    "select": "id,name,number,images,set", "orderBy": "set.releaseDate"})
-        d = get_json(f"https://api.pokemontcg.io/v2/cards?{q}",
-                     f"ptcg_search_{norm_name(e['name']).replace(' ', '_')}_{e['number']}.json", max_age=RETRY_MISS, **quick)
-        if d is None:
-            return FAILED, None
-        for c in d.get("data", []):
-            if norm_name(c["name"]) == norm_name(e["name"]) and (c.get("images") or {}).get("large"):
-                return found(c["images"]["large"], c["images"].get("small"))
+        for i, spelled in enumerate(ptcg_spellings(e["name"])):
+            q = urllib.parse.urlencode({"q": f'name:"{spelled}" number:{e["number"]}', "pageSize": 10,
+                                        "select": "id,name,number,images,set", "orderBy": "set.releaseDate"})
+            d = get_json(f"https://api.pokemontcg.io/v2/cards?{q}",
+                         f"ptcg_search_{norm_name(e['name']).replace(' ', '_')}_{e['number']}{'_h' * i}.json", max_age=RETRY_MISS, **quick)
+            if d is None:
+                return FAILED, None
+            for c in d.get("data", []):
+                if norm_name(c["name"]) == norm_name(e["name"]) and (c.get("images") or {}).get("large"):
+                    return found(c["images"]["large"], c["images"].get("small"))
         return MISS, None
 
     def pricecharting(e):
@@ -838,21 +861,11 @@ def main():
                 match, conf, method = best(pool["extra"], base, num, {**cfg, "strict_name": True})
                 if match:
                     method += " (promo printed in this set)"
-        if not match and num and cfg.get("classic_dex"):
-            for sid in cfg["classic_dex"]:
-                for c in dex_set(sid) or []:
-                    if name_score(base, c["name"]) >= 0.75 or norm_name(c["name"]) in norm_name(base):
-                        orig = ptcg_search(base, num)
-                        match = dict(c)
-                        if orig:
-                            match["img"], match["thumb"] = orig["img"], orig["thumb"]
-                            method = f"name in {sid}; image from original print {orig['id']}"
-                        else:
-                            method = f"name in {sid}; no image available"
-                        conf = 0.75 if orig else 0.6
-                        break
-                if match:
-                    break
+        if (not match or conf < 0.75) and num and cfg.get("classic_dex"):
+            # A same-number card in the main set can only match weakly by name; a classic reprint named in the row wins.
+            classic = classic_reprint(cfg, base, num)
+            if classic:
+                match, conf, method = classic
         if match and cfg.get("stand_in"):
             conf = min(conf, 0.6)
             method += "; English print image used as a stand-in"
