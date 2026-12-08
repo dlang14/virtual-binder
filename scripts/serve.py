@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from manage import COLUMNS, CollectionService, CsvCollection, Rebuilder, ServiceError, load_aliases  # noqa: E402
+from manage import COLUMNS, CollectionService, CsvCollection, Rebuilder, ServiceError, load_aliases, load_printed_numbers  # noqa: E402
 from pricing import CardCatalog, IdRegistry  # noqa: E402
 from pricing.net import request_json  # noqa: E402
 
@@ -72,9 +72,11 @@ def build_runner(csv_path, extra=()):
 
 
 def make_service(csv_path, ids_path, cache_dir, rebuilder=None):
-    aliases = load_aliases(os.path.join(os.path.dirname(os.path.abspath(__file__)), "manage", "set_aliases.json"))
+    manage_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "manage")
+    aliases = load_aliases(os.path.join(manage_dir, "set_aliases.json"))
+    printed = load_printed_numbers(os.path.join(manage_dir, "printed_numbers.json"))
     return CollectionService(CardCatalog(cached_fetcher(cache_dir)), lambda: IdRegistry(ids_path), CsvCollection(csv_path),
-                             aliases=aliases, on_change=rebuilder.request if rebuilder else (lambda: None))
+                             aliases=aliases, on_change=rebuilder.request if rebuilder else (lambda: None), printed_numbers=printed)
 
 
 def make_handler(service, web_root=ROOT, rebuilder=None):

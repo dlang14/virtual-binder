@@ -30,6 +30,12 @@ class Problems(unittest.TestCase):
         self.assertIn("Pokemon Center", got[0])
         self.assertIn("$56.91 vs $10.15", got[1])
 
+    def test_a_classic_collection_reprint_agrees_under_the_main_set_and_printed_number(self):
+        classic = "ME: 30th Celebration Classic Collection"
+        r = row("Genesect EX", console="Pokemon 30th Celebration", number="11", total=542)
+        self.assertEqual(problems(r, "Genesect EX (Team Plasma)", classic, "11/101", "Holofoil", 542), [])
+        self.assertTrue(problems({**r, "number": "4", "console": "Pokemon 30th Classic Collection"}, "Genesect EX (Team Plasma)", classic, "11/101", "Holofoil", 542))
+
     def test_plain_product_agrees(self):
         self.assertEqual(problems(row(), "Testmon - 173", PROMO_SET, "173", "Holofoil", 852), [])
 

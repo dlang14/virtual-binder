@@ -214,6 +214,27 @@ class BuildLookups(unittest.TestCase):
         self.assertEqual(self.orig(e), (FOUND, {"img": "L.png", "thumb": "s.png"}))
         self.assertIsNone(self.orig(row()))
 
+    def test_the_pokemon_tcg_api_is_also_asked_with_its_hyphenated_ex_and_gx_spelling(self):
+        e = {**row(), "name": "Testmon GX", "console": "Pokemon Classic Test"}
+        e["match"]["set"] = "new-c"
+        self.answers["name%3A%22Testmon-GX%22"] = {"data": [{"id": "old-1", "name": "Testmon-GX", "number": "1", "images": {"small": "s.png", "large": "L.png"}}]}
+        self.answers["name%3A%22Testmon+GX%22"] = {"data": []}
+        self.assertEqual(self.orig(e), (FOUND, {"img": "L.png", "thumb": "s.png"}))
+        self.assertEqual(build.ptcg_search("Testmon GX", "1"), {"id": "old-1", "img": "L.png", "thumb": "s.png"})
+
+    def test_a_classic_reprint_beats_a_weak_name_match_and_uses_its_printed_number_between_namesakes(self):
+        cards = [{"id": "new-c-001", "name": "Testmon", "number": "001", "set": "new-c", "img": None, "thumb": None},
+                 {"id": "new-c-002", "name": "Testmon", "number": "002", "set": "new-c", "img": None, "thumb": None}]
+        real_set, real_printed = build.dex_set, dict(build.PRINTED_NUMBERS)
+        self.addCleanup(setattr, build, "dex_set", real_set)
+        self.addCleanup(build.PRINTED_NUMBERS.update, real_printed)
+        build.dex_set = lambda sid, lang="en": cards
+        build.PRINTED_NUMBERS.update({"new-c-001": "5", "new-c-002": "9"})
+        self.answers["pokemontcg.io"] = {"data": [{"id": "old-9", "name": "Testmon", "number": "9", "images": {"small": "s.png", "large": "L.png"}}]}
+        card, conf, method = build.classic_reprint({"classic_dex": ["new-c"]}, "Testmon", "9")
+        self.assertEqual((card["id"], card["img"], conf), ("new-c-002", "L.png", 0.75))
+        self.assertIsNone(build.classic_reprint({"classic_dex": ["new-c"]}, "Othermon", "9"))
+
     def test_pricecharting_answers(self):
         for photo, want in (({"img": "1600.jpg", "thumb": "240.jpg", "page": "p", "status": 200}, FOUND),
                             ({"img": None, "status": 200}, MISS), ({"img": None, "status": 404}, MISS),

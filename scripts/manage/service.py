@@ -79,13 +79,19 @@ def load_aliases(path: str) -> SetAliases:
         return SetAliases(json.load(f))
 
 
+def load_printed_numbers(path: str) -> Dict[str, str]:
+    with open(path, encoding="utf-8") as f:
+        return {k: v for k, v in json.load(f).items() if not k.startswith("_")}
+
+
 class CollectionService:
     def __init__(self, catalog: CardCatalog, open_registry: Callable[[], IdRegistry], store: CsvCollection,
                  today: Callable[[], date] = date.today, aliases: Optional[SetAliases] = None,
-                 on_change: Callable[[], None] = lambda: None):
+                 on_change: Callable[[], None] = lambda: None, printed_numbers: Optional[Dict[str, str]] = None):
         # open_registry is called per add, so ids a build saved in the meantime are never overwritten
         self.catalog, self.open_registry, self.store, self.today = catalog, open_registry, store, today
         self.aliases, self.on_change = aliases or SetAliases({}), on_change
+        self.printed_numbers = printed_numbers or {}
 
     # ---------------------------------------------------------- search
     def search(self, name: str, set_name: str = "", number: str = "", limit: int = 12, offset: int = 0) -> dict:
@@ -113,6 +119,7 @@ class CollectionService:
         card = self.catalog.card_from_detail(detail)
         option = self._printing(card, printing)
         number = card.number.lstrip("0") or "0" if card.number.isdigit() else card.number   # PriceCharting writes #25, TCGdex 025
+        number = self.printed_numbers.get(card.card_id, number)   # classic reprints keep their original set's number
         console = self._console(card.set_name)
         if option.tcgplayer_id:  # the pricing step finds the id here, so the build never searches for this card again
             registry = self.open_registry()
