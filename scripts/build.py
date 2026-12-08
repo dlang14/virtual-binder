@@ -34,6 +34,7 @@ from pricing import (CardCatalog, IdRegistry, JustTcgClient, PricingService, Ttl
 from pricing.collection import price_entries  # noqa: E402
 from pricing.net import get_keys  # noqa: E402
 from manage.store import row_keys  # noqa: E402
+from manage.originals import norm_name, ptcg_spellings  # noqa: E402
 from imagefill import FOUND, MISS, FAILED, RETRY_MISS, ImageFill  # noqa: E402
 
 # PriceCharting console-name -> where the cards live.
@@ -383,10 +384,6 @@ def ptcg_set(set_id):
     out.sort(key=lambda c: num_key(c["number"]))
     return out
 
-def ptcg_spellings(name):
-    """The name as given, then the Pokemon TCG API's spelling of EX and GX cards ("Genesect-EX"), which its phrase search needs."""
-    return list(dict.fromkeys([name, re.sub(r" (EX|GX)$", r"-\1", name)]))
-
 def ptcg_search(name, number):
     """Find a card anywhere in the Pokemon TCG API by exact name + printed number."""
     for i, spelled in enumerate(ptcg_spellings(name)):
@@ -568,12 +565,6 @@ def norm_num(n):
     n = re.sub(r"_A$", "", n)                     # Celebrations Classic Collection "8_A"
     m = re.match(r"^([A-Z]*?)0*(\d+)([A-Z]*)$", n)
     return f"{m.group(1)}{int(m.group(2))}{m.group(3)}" if m else n
-
-def norm_name(s):
-    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
-    s = s.lower().replace("&", "and").replace("'", "").replace("\u2019", "")
-    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
-    return s
 
 def parse_product(product):
     """'Wartortle [Reverse Holo] #8' -> ('Wartortle', 'Reverse Holo', '8')"""

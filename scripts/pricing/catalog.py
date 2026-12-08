@@ -111,7 +111,13 @@ class CardCatalog:
         if self._cache:
             self._cache.save()
 
+    def fetch_json(self, url: str, name: str):
+        return self._fetch(url, name)
+
     # -------------------------------------------------------------- TCGdex
+    def tcgdex_set(self, set_id: str) -> Optional[dict]:
+        return self._fetch(f"{TCGDEX}/sets/{urllib.parse.quote(set_id)}", f"dex_en_{set_id}.json")  # type: ignore[return-value]
+
     def tcgdex_card(self, card_id: str) -> Optional[dict]:
         return self._fetch(f"{TCGDEX}/cards/{urllib.parse.quote(card_id)}", f"dexcard_en_{card_id.replace('/', '_')}.json")  # type: ignore[return-value]
 

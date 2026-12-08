@@ -52,7 +52,7 @@
     return getJSON(API + "sets/" + encodeURIComponent(id)).then(function (s) {
       var cards = (s.cards || []).map(function (c) { return { id: c.id, n: c.localId, name: c.name, img: c.image || null, rarity: null, price: null }; });
       var d = { id: id, name: s.name, release: s.releaseDate, official: (s.cardCount || {}).official, fetched: new Date().toLocaleDateString("en-CA"), cards: cards, live: true };
-      ui.data[id] = d; ui.loading.total = cards.length; render();
+      ui.data[id] = d; ui.loading.total = cards.length; render(); fillImages(d);
       var next = 0, failed = 0;
       function worker() {
         if (next >= cards.length) return Promise.resolve();
@@ -64,12 +64,25 @@
       return Promise.all(ws).then(function () { d.complete = failed === 0; d.failed = failed; if (d.complete) store(id, d); return d; });
     });
   }
+  // TCGdex has no picture for some cards (Classic Collection reprints); the server finds the original print's. Its
+  // sources fail now and then, so a set that comes back incomplete is asked for again (answers are cached server-side).
+  var fillTries = {};
+  function fillImages(d) {
+    var left = function () { return d.cards.filter(function (c) { return !c.img && !c.alt; }).length; };
+    if (!left() || (fillTries[d.id] || 0) >= 3 || fillTries[d.id + ".busy"]) return;
+    fillTries[d.id] = (fillTries[d.id] || 0) + 1; fillTries[d.id + ".busy"] = true;
+    fetch("/api/catalog/set-images?set=" + encodeURIComponent(d.id)).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+      var im = j && j.images; if (!im) return;
+      d.cards.forEach(function (c) { if (!c.img && im[c.id] && im[c.id].thumb) c.alt = im[c.id].thumb; });
+      if (ui.set === d.id) render();
+    }).catch(function () {}).then(function () { fillTries[d.id + ".busy"] = false; if (left()) setTimeout(function () { fillImages(d); }, 2000); });
+  }
   function select(id, force) {
     ui.set = id; ui.err = null; ui.open = false; ui.q = "";
     var inp = $("setSearch"); if (inp) { inp.value = ""; inp.blur(); }
     try { localStorage.setItem(SKEY, id); } catch (err) {}
     render();
-    fetchSet(id, force).then(function (d) { ui.data[id] = d; if (ui.loading && ui.loading.id === id) ui.loading = null; if (ui.set === id) render(); },
+    fetchSet(id, force).then(function (d) { ui.data[id] = d; if (ui.loading && ui.loading.id === id) ui.loading = null; if (ui.set === id) render(); fillImages(d); },
       function (err) { if (ui.loading && ui.loading.id === id) ui.loading = null; if (ui.set === id) { ui.err = err.message || String(err); render(); } });
   }
 
@@ -86,6 +99,7 @@
   var SUFFIX = ["/low.webp", "/high.png", "/low.png"];
   function sleeve(c, d) { return '<div class="noimg"><b>' + esc(c.name) + "</b>#" + esc(c.n) + ' · no image<a href="https://www.pricecharting.com/search-products?type=prices&q=' + esc(encodeURIComponent(c.name + " " + c.n + " " + d.name)) + '" target="_blank" rel="noopener">Find a photo</a></div>'; }
   function imgHTML(c, d) {
+    if (c.alt && /^https:\/\//.test(c.alt)) return '<img src="' + esc(c.alt) + '" data-sleeve="' + esc(sleeve(c, d)) + '" alt="' + esc(c.name) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">';
     var base = typeof c.img === "string" ? c.img.replace(/\/(low|high)\.(webp|png|jpg)$/, "") : "";
     if (!/^https:\/\//.test(base)) return sleeve(c, d);
     return '<img src="' + esc(base + SUFFIX[0]) + '" data-base="' + esc(base) + '" data-k="0" data-sleeve="' + esc(sleeve(c, d)) + '" alt="' + esc(c.name) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">';
@@ -159,7 +173,8 @@
   }
   var v = $("completionView");
   v.addEventListener("error", function (ev) {
-    var im = ev.target; if (!im || im.tagName !== "IMG" || !im.hasAttribute("data-base")) return;
+    var im = ev.target; if (!im || im.tagName !== "IMG" || !im.hasAttribute("data-sleeve")) return;
+    if (!im.hasAttribute("data-base")) { var s0 = document.createElement("div"); s0.innerHTML = im.getAttribute("data-sleeve"); im.replaceWith(s0.firstChild); return; }
     var k = +im.getAttribute("data-k") + 1;
     if (k < SUFFIX.length) { im.setAttribute("data-k", k); im.src = im.getAttribute("data-base") + SUFFIX[k]; return; }
     var t = document.createElement("div"); t.innerHTML = im.getAttribute("data-sleeve"); im.replaceWith(t.firstChild);
