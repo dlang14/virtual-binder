@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from typing import Callable, Dict, Optional
 
@@ -17,6 +19,7 @@ from pricing import (CardCatalog, CardRef, CatalogCard, CatalogUnavailable, Cond
 from pricing.domain import alnum
 from pricing.catalog import set_score
 
+from .originals import OriginalImages
 from .store import CsvCollection, Row
 
 MAX_QTY, MAX_NOTE = 999, 200
@@ -101,7 +104,36 @@ class CollectionService:
             cards, total = self.catalog.browse(name.strip(), self.aliases.tcgdex_name(set_name.strip()) or None, number.strip() or None, limit, offset)
         except CatalogUnavailable as e:
             raise ServiceError(502, f"{e}; try again in a moment") from None
-        return {"total": total, "results": [self._view(c) for c in cards]}
+        return {"total": total, "results": [self._with_original_image(c) for c in cards]}
+
+    def _with_original_image(self, c: CatalogCard) -> dict:
+        view = self._view(c)
+        if not view["image"]:   # Classic Collection reprints: TCGdex has no picture, so show the original print's
+            original = self._originals().find(c.card_id, c.name)
+            view["image"] = original["thumb"] if original else None
+        return view
+
+    original_attempts = 3
+
+    def _originals(self) -> OriginalImages:
+        return OriginalImages(self.catalog.fetch_json, self.printed_numbers, self.original_attempts)
+
+    def set_images(self, set_id: str) -> dict:
+        """{card id: {img, thumb}} for the cards of a TCGdex set that TCGdex has no image for, taken from their original print."""
+        if not CARD_ID.match(str(set_id)):
+            raise ServiceError(400, "not a set id")
+        detail = None
+        for attempt in range(self.original_attempts):   # TCGdex answers a request with a 5xx now and then
+            detail = detail or self.catalog.tcgdex_set(set_id)
+            if not detail and attempt + 1 < self.original_attempts:
+                time.sleep(0.4)
+        if not detail:
+            raise ServiceError(502, "TCGdex did not answer for that set; try again in a moment")
+        todo = [c for c in detail.get("cards") or [] if not c.get("image") and c["id"] in self.printed_numbers]
+        originals = self._originals()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            found = list(pool.map(lambda c: originals.find(c["id"], c["name"]), todo))
+        return {"images": {c["id"]: f for c, f in zip(todo, found) if f}}
 
     @staticmethod
     def _view(c: CatalogCard) -> dict:

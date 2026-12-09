@@ -131,6 +131,8 @@ def make_handler(service, web_root=ROOT, rebuilder=None):
                 return rebuilder.status() if rebuilder else {"state": "idle"}
             if (method, url.path) == ("GET", "/api/catalog/search"):
                 return service.search(q.get("q", ""), q.get("set", ""), q.get("number", ""), offset=max(int(q.get("offset", 0) or 0), 0))
+            if (method, url.path) == ("GET", "/api/catalog/set-images"):
+                return service.set_images(q.get("set", ""))
             if (method, url.path) == ("POST", ENTRIES.rstrip("/")):
                 return service.add(body.get("cardId", ""), body.get("condition"), body.get("qty", 1), str(body.get("notes") or ""),
                                    body.get("printing") or None)

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix: 30th Classic Collection cards had no picture in Add cards and Set completion; both now show the original print's image, found by the server and cached (`/api/catalog/set-images`).
 - Fix: 30th Classic Collection cards added online had no picture and a $0 price. They now go in the 30th Celebration set under their original printed number (`scripts/manage/printed_numbers.json`).
 - Fix: a Classic Collection reprint whose number matches a main-set card (Pikachu & Zekrom GX #33) is no longer matched to that card by a weak name match.
 - Fix: original-print image lookup finds EX and GX cards (the Pokemon TCG API spells them "Genesect-EX").

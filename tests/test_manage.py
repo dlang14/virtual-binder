@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler as BaseHTTPRequestHandlerBase, Th
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 import serve  # noqa: E402
+from manage.originals import OriginalImages  # noqa: E402
 from manage import COLUMNS, CollectionService, CsvCollection, Rebuilder, ServiceError, SetAliases, load_aliases, load_printed_numbers, row_keys  # noqa: E402
 from pricing import (CardCatalog, CardRef, Condition, IdRegistry, JustTcgClient, PricingService, ProviderError, TtlCache,  # noqa: E402
                      strip_wear_words)
@@ -49,7 +50,12 @@ PAGES = {
     "dexcard_en_xx-1.json": tcg("xx-1", "Testmon", "1", "Other Set", 77),
     "dexcard_en_ts-3.json": tcg("ts-3", "Testchu", "3", "Test Set", 30, variants=[variant("normal", 30), variant("reverse", 30)]),
     "dexcard_en_ts-4.json": tcg("ts-4", "Testzam ex", "4", "Test 151", 40, variants=[variant("holo", 40)]),
-    "dexcard_en_tc-8.json": tcg("tc-8", "Testzekrom GX", "008", "Test Classic Collection", 50, variants=[variant("holo", 50, stamp=["30th-anniversary"])]),
+    "dexcard_en_tc-8.json": {**tcg("tc-8", "Testzekrom GX", "008", "Test Classic Collection", 50, variants=[variant("holo", 50, stamp=["30th-anniversary"])]), "image": None},
+    "dexsearch_testzekromgx__testclassiccollection.json": [{"id": "tc-8"}],
+    "dex_en_tc.json": {"id": "tc", "name": "Test Classic Collection", "cards": [
+        {"id": "tc-8", "localId": "008", "name": "Testzekrom GX"}, {"id": "tc-9", "localId": "009", "name": "Nonumber"},
+        {"id": "tc-10", "localId": "010", "name": "Pictured", "image": "https://img.test/tc-10"}]},
+    "ptcg_search_testzekrom_gx_33_h.json": {"data": [{"id": "old-33", "name": "Testzekrom-GX", "number": "33", "images": {"small": "s.png", "large": "L.png"}}]},
 }
 ROW = {"id": "1001", "product-name": "Otherchu #5", "console-name": "Pokemon Test Set", "price-in-pennies": "900",
        "include-string": "Ungraded", "condition-string": "Normal wear", "condition-id": "1", "sku": "", "notes": "LP - corner whitening",
@@ -335,12 +341,45 @@ class PrintedNumbers(Base):
         super().setUp()
         self.svc.aliases = SetAliases({"Test Classic Collection": "Test Celebration", "Test Celebration": "Test Celebration"})
         self.svc.printed_numbers = {"tc-8": "33"}
+        self.svc.original_attempts = 1
 
     def test_a_classic_reprint_is_added_under_its_original_number_and_the_main_set(self):
         self.svc.add("tc-8", "NM")
         row, = self.rows()
         self.assertEqual((row["product-name"], row["console-name"]), ("Testzekrom GX #33", "Pokemon Test Celebration"))
         self.assertEqual(IdRegistry(self.ids).get(CardRef("Testzekrom GX", "33", "Pokemon Test Celebration", None).key)["id"], "50")
+
+    def test_search_shows_the_original_print_when_tcgdex_has_no_image(self):
+        out = self.svc.search("Testzekrom GX", "Test Classic Collection")
+        self.assertEqual(out["results"][0]["image"], "s.png")
+        self.assertIn("name%3A%22Testzekrom-GX%22+number%3A33", self.fetch.urls[-1])
+        self.assertEqual(self.svc.search("Testmon", "Test Set")["results"][0]["image"], "https://img.test/ts-1/low.webp")
+
+    def test_set_images_cover_only_cards_tcgdex_has_none_for_and_that_have_a_printed_number(self):
+        self.assertEqual(self.svc.set_images("tc"), {"images": {"tc-8": {"img": "L.png", "thumb": "s.png"}}})
+        with self.assertRaises(ServiceError) as cm:
+            self.svc.set_images("nope")
+        self.assertEqual(cm.exception.status, 502)
+        with self.assertRaises(ServiceError) as cm:
+            self.svc.set_images("../x")
+        self.assertEqual(cm.exception.status, 400)
+
+    def test_an_unanswered_original_print_query_is_asked_again(self):
+        answers = [None, {"data": [{"id": "o", "name": "Testzekrom-GX", "number": "33", "images": {"small": "s.png"}}]}]
+        asked = []
+        def flaky(url, name):
+            asked.append(name)
+            return answers.pop(0) if answers else None
+        found = OriginalImages(flaky, {"tc-8": "33"}, attempts=2, pause=0).find("tc-8", "Testzekrom GX")
+        self.assertEqual(found, {"img": "s.png", "thumb": "s.png"})
+        self.assertEqual(asked, ["ptcg_search_testzekrom_gx_33.json"] * 2)
+        self.assertIsNone(OriginalImages(flaky, {}, attempts=2, pause=0).find("tc-8", "Testzekrom GX"))
+
+    def test_the_original_may_carry_a_longer_name_but_an_exact_name_wins(self):
+        page = {"data": [{"id": "a", "name": "Testpalkia LV.X", "images": {"small": "lvx.png"}}, {"id": "b", "name": "Testpalkia", "images": {"small": "exact.png"}}]}
+        self.assertEqual(OriginalImages(lambda u, n: page, {"p": "106"}).find("p", "Testpalkia")["thumb"], "exact.png")
+        self.assertEqual(OriginalImages(lambda u, n: {"data": page["data"][:1]}, {"p": "106"}).find("p", "Testpalkia")["thumb"], "lvx.png")
+        self.assertIsNone(OriginalImages(lambda u, n: {"data": [{"id": "c", "name": "Testpalkiax", "images": {"small": "x.png"}}]}, {"p": "106"}).find("p", "Testpalkia"))
 
     def test_a_card_without_a_printed_number_keeps_its_own(self):
         self.svc.add("ts-1", "NM")
@@ -634,6 +673,12 @@ class Server(Base):
         self.assertEqual(self.rows()[0]["quantity"], "4")
         self.assertEqual(self.call("DELETE", "/api/collection/entries/" + quote(key))[0], 200)
         self.assertEqual(self.rows(), [])
+
+    def test_set_images_are_served(self):
+        self.svc.printed_numbers = {"tc-8": "33"}
+        self.svc.original_attempts = 1
+        status, out = self.call("GET", "/api/catalog/set-images?set=tc")
+        self.assertEqual((status, out), (200, {"images": {"tc-8": {"img": "L.png", "thumb": "s.png"}}}))
 
     def test_printing_goes_through_and_the_build_status_is_served(self):
         self.assertEqual(self.call("GET", "/api/build/status")[1], {"state": "idle"})
