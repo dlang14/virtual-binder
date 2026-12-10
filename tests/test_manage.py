@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler as BaseHTTPRequestHandlerBase, Th
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 import serve  # noqa: E402
+from manage import originals  # noqa: E402
 from manage.originals import OriginalImages  # noqa: E402
 from manage import COLUMNS, CollectionService, CsvCollection, Rebuilder, ServiceError, SetAliases, load_aliases, load_printed_numbers, row_keys  # noqa: E402
 from pricing import (CardCatalog, CardRef, Condition, IdRegistry, JustTcgClient, PricingService, ProviderError, TtlCache,  # noqa: E402
@@ -164,6 +165,16 @@ class Search(Base):
         with self.assertRaises(ServiceError) as cm:
             self.svc.search("Unknownmon")   # the fake source has no page: TCGdex "did not answer"
         self.assertEqual(cm.exception.status, 502)
+
+    def test_a_card_tcgdex_has_no_image_for_shows_tcgplayers_product_image(self):
+        self.fetch.pages.update({
+            "dexsearch_testpromo__.json": [{"id": "pr-1"}, {"id": "pr-2"}, {"id": "pr-3"}],
+            "dexcard_en_pr-1.json": {**tcg("pr-1", "Testpromo", "1", "Test Promos", 713), "image": None},
+            "dexcard_en_pr-2.json": {**tcg("pr-2", "Testpromo", "2", "Test Promos", variants=[variant("holo", 714, stamp=["1st-edition"])]), "image": None},
+            "dexcard_en_pr-3.json": {**tcg("pr-3", "Testpromo", "3", "Test Promos"), "image": None}})   # no id either
+        images = [c["image"] for c in self.svc.search("Testpromo")["results"]]
+        self.assertEqual(images, ["https://tcgplayer-cdn.tcgplayer.com/product/713_400w.jpg",
+                                  "https://tcgplayer-cdn.tcgplayer.com/product/714_400w.jpg", None])
 
 
 class Add(Base):
@@ -380,6 +391,32 @@ class PrintedNumbers(Base):
         self.assertEqual(OriginalImages(lambda u, n: page, {"p": "106"}).find("p", "Testpalkia")["thumb"], "exact.png")
         self.assertEqual(OriginalImages(lambda u, n: {"data": page["data"][:1]}, {"p": "106"}).find("p", "Testpalkia")["thumb"], "lvx.png")
         self.assertIsNone(OriginalImages(lambda u, n: {"data": [{"id": "c", "name": "Testpalkiax", "images": {"small": "x.png"}}]}, {"p": "106"}).find("p", "Testpalkia"))
+
+    def own_set(self, cards):
+        """Give the test classic set "tc" a Pokemon TCG API set with the reprints' own pictures, as 30th-c has me55c."""
+        originals.CLASSIC_PTCG["tc"] = "tcx"
+        self.addCleanup(originals.CLASSIC_PTCG.pop, "tc")
+        self.fetch.pages["ptcg_tcx_1.json"] = {"data": cards}
+
+    def test_a_classic_reprint_shows_its_own_picture_found_by_printed_number_and_name(self):
+        self.own_set([{"id": "tcx-33a", "name": "Othermon", "number": "33", "images": {"small": "other.png"}},
+                      {"id": "tcx-33b", "name": "Testzekrom-GX", "number": "33", "images": {"small": "own.png", "large": "OWN.png"}}])
+        self.assertEqual(self.svc.search("Testzekrom GX", "Test Classic Collection")["results"][0]["image"], "own.png")
+        self.assertEqual(self.svc.set_images("tc"), {"images": {"tc-8": {"img": "OWN.png", "thumb": "own.png"}}})
+        self.assertNotIn("ptcg_search", " ".join(self.fetch.urls))
+
+    def test_a_reprint_missing_from_its_set_falls_back_to_the_original_print(self):
+        self.own_set([{"id": "tcx-33", "name": "Othermon", "number": "33", "images": {"small": "other.png"}}])
+        self.assertEqual(self.svc.search("Testzekrom GX", "Test Classic Collection")["results"][0]["image"], "s.png")
+
+    def test_set_images_ask_for_the_classic_set_once(self):
+        self.own_set([{"id": "tcx-33", "name": "Testzekrom-GX", "number": "33", "images": {"small": "own.png"}}])
+        self.svc.printed_numbers = {"tc-8": "33", "tc-9": "9"}
+        asked = []
+        fetch = self.svc.catalog._fetch
+        self.svc.catalog._fetch = lambda url, name: asked.append(name) or fetch(url, name)
+        self.svc.set_images("tc")
+        self.assertEqual(asked.count("ptcg_tcx_1.json"), 1)
 
     def test_a_card_without_a_printed_number_keeps_its_own(self):
         self.svc.add("ts-1", "NM")

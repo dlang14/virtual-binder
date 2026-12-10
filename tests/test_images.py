@@ -3,6 +3,9 @@ lookups only; temp files only; no network.
 
 Run:  python3 -m unittest discover -s tests -v
 """
+import contextlib
+import io
+import json
 import os
 import sys
 import tempfile
@@ -102,6 +105,15 @@ class ImageFillTests(unittest.TestCase):
             f.find(row(n))
         self.assertEqual((pc.calls, f.stats["deferred"]), (["1", "2", "3"], 2))
 
+    def test_a_failing_source_does_not_stop_the_others_in_its_group(self):
+        flaky = Lookup((FAILED, None))      # e.g. the Pokemon TCG API on a bad day
+        steady = Lookup((MISS, None), (MISS, None), (MISS, None), (FOUND, {"img": "tcgp.jpg"}))
+        f = self.fill([flaky, steady])
+        hits = [f.find(row(n)) for n in "12345"]
+        self.assertEqual((flaky.calls, steady.calls), (["1", "2", "3"], ["1", "2", "3", "4", "5"]))
+        self.assertEqual(hits[3]["img"], "tcgp.jpg")
+        self.assertNotIn("1|tst-1", f.rows)   # a row the flaky source failed for is asked again by the next build
+
     def test_a_source_left_out_this_build_is_still_asked_later(self):
         db, pc = Lookup((MISS, None)), Lookup((FOUND, {"img": "pc.jpg"}))
         f = self.fill([db], None)          # e.g. a build run with --no-pc-photos
@@ -175,9 +187,9 @@ class BuildLookups(unittest.TestCase):
         self.pools = {"Pokemon Test Set": {"cfg": {"ptcg": ["tst"], "dex": ["tst"]}},
                       "Pokemon Classic Test": {"cfg": {"ptcg": ["new"], "dex": ["new"], "classic_dex": ["new-c"]}},
                       "Pokemon Japanese Test": {"cfg": {"dex": ["JT"], "lang": "ja", "number_only": True}}}
-        (self.dex, self.ptcg, self.orig), self.pc = build.image_lookups(self.pools)
+        (self.dex, self.orig, self.tcgp, self.ptcg), self.pc = build.image_lookups(self.pools)
 
-    def fake_get(self, url, cache_name, max_age=None, tries=5, timeout=60):
+    def fake_get(self, url, cache_name, max_age=None, tries=5, timeout=60, stale_ok=False):
         self.urls.append(url)
         for part, answer in self.answers.items():
             if part in url:
@@ -235,6 +247,61 @@ class BuildLookups(unittest.TestCase):
         self.assertEqual((card["id"], card["img"], conf), ("new-c-002", "L.png", 0.75))
         self.assertIsNone(build.classic_reprint({"classic_dex": ["new-c"]}, "Othermon", "9"))
 
+    def classic_set(self):
+        """Map the test classic set to a Pokemon TCG API set of its own, as 30th-c maps to me55c, for one test."""
+        build.CLASSIC_PTCG["new-c"] = "newc"
+        self.addCleanup(build.CLASSIC_PTCG.pop, "new-c")
+        real_printed = dict(build.PRINTED_NUMBERS)
+        self.addCleanup(build.PRINTED_NUMBERS.update, real_printed)
+        build.PRINTED_NUMBERS.update({"new-c-001": "5", "new-c-002": "9"})
+
+    def test_classic_reprints_use_the_reprints_own_picture_before_the_original_print(self):
+        self.classic_set()
+        e = {**row(match_id="new-c-002", apiName="Testmon"), "console": "Pokemon Classic Test", "number": "9"}
+        e["match"]["set"] = "new-c"
+        self.answers["set.id%3Anewc"] = {"data": [
+            {"id": "newc-9a", "name": "Othermon", "number": "9", "images": {"small": "o.png", "large": "O.png"}},
+            {"id": "newc-9b", "name": "Testmon", "number": "9", "images": {"small": "own.png", "large": "OWN.png"}},
+            {"id": "newc-5", "name": "Testmon", "number": "5", "images": {"small": "five.png", "large": "FIVE.png"}}]}
+        self.answers["name%3A%22Testmon%22"] = {"data": [{"name": "Testmon", "number": "9", "images": {"small": "s.png", "large": "L.png"}}]}
+        self.assertEqual(self.orig(e), (FOUND, {"img": "OWN.png", "thumb": "own.png"}))
+        self.answers["set.id%3Anewc"] = {"data": [{"id": "newc-9a", "name": "Othermon", "number": "9", "images": {"small": "o.png"}}]}
+        self.assertEqual(self.orig(e), (FOUND, {"img": "L.png", "thumb": "s.png"}))   # not in the set: the original print
+        del self.answers["set.id%3Anewc"]
+        self.assertEqual(self.orig(e), (FAILED, None))
+
+    def test_classic_matching_shows_the_reprints_own_picture(self):
+        self.classic_set()
+        cards = [{"id": "new-c-001", "name": "Testmon", "number": "001", "set": "new-c", "img": None, "thumb": None},
+                 {"id": "new-c-002", "name": "Testmon", "number": "002", "set": "new-c", "img": None, "thumb": None}]
+        real_set = build.dex_set
+        self.addCleanup(setattr, build, "dex_set", real_set)
+        build.dex_set = lambda sid, lang="en": cards
+        self.answers["set.id%3Anewc"] = {"data": [{"id": "newc-9", "name": "Testmon", "number": "9", "images": {"small": "own.png", "large": "OWN.png"}}]}
+        card, conf, method = build.classic_reprint({"classic_dex": ["new-c"]}, "Testmon", "9")
+        self.assertEqual((card["id"], card["img"], card["thumb"], conf), ("new-c-002", "OWN.png", "own.png", 0.75))
+        self.assertIn("the reprint newc-9", method)
+
+    def test_tcgplayer_product_image_for_a_card_tcgdex_has_an_id_but_no_image_for(self):
+        real_state = build.image_state
+        self.addCleanup(setattr, build, "image_state", real_state)
+        checked = []
+        build.image_state = lambda url: checked.append(url) or FOUND
+        self.answers["tcgdex.net/v2/en/cards/tst-1"] = {"name": "Testmon", "variants_detailed": [{"type": "holo", "thirdParty": {"tcgplayer": 713267}}]}
+        self.assertEqual(self.tcgp(row()), (FOUND, {"img": "https://tcgplayer-cdn.tcgplayer.com/product/713267_in_1000x1000.jpg",
+                                                    "thumb": "https://tcgplayer-cdn.tcgplayer.com/product/713267_400w.jpg"}))
+        self.assertEqual(checked, ["https://tcgplayer-cdn.tcgplayer.com/product/713267_400w.jpg"])
+        build.image_state = lambda url: MISS     # the CDN has no image for that id
+        self.assertEqual(self.tcgp(row()), (MISS, None))
+        build.image_state = lambda url: FAILED
+        self.assertEqual(self.tcgp(row()), (FAILED, None))
+        self.answers["tcgdex.net/v2/en/cards/tst-1"] = {"name": "Testmon"}   # no TCGplayer id
+        self.assertEqual(self.tcgp(row()), (MISS, None))
+        del self.answers["tcgdex.net/v2/en/cards/tst-1"]
+        self.assertEqual(self.tcgp(row()), (FAILED, None))
+        self.assertIsNone(self.tcgp({**row(), "console": "Pokemon Japanese Test"}))
+        self.assertIsNone(self.tcgp(row(match_id=None)))
+
     def test_pricecharting_answers(self):
         for photo, want in (({"img": "1600.jpg", "thumb": "240.jpg", "page": "p", "status": 200}, FOUND),
                             ({"img": None, "status": 200}, MISS), ({"img": None, "status": 404}, MISS),
@@ -242,6 +309,58 @@ class BuildLookups(unittest.TestCase):
                             ({"img": None, "status": 429}, FAILED), ({"img": None, "status": 503}, FAILED)):
             build.pc_photo = lambda pc_id, photo=photo: photo
             self.assertEqual(self.pc(row())[0], want, photo)
+
+
+class GetJsonCache(unittest.TestCase):
+    """build.get_json's cache: an age limit that depends on what is cached, and the cached copy when a refetch fails."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name, value in (("CACHE", tmp.name), ("_down", {})):
+            self.addCleanup(setattr, build, name, getattr(build, name))
+            setattr(build, name, value)
+        self.addCleanup(setattr, build.urllib.request, "urlopen", build.urllib.request.urlopen)
+        self.served, self.asked = None, 0
+        build.urllib.request.urlopen = self.urlopen
+        self.path = os.path.join(tmp.name, "dex_en_tst.json")
+        self.write({"cards": [], "old": True}, age=10 * DAY)
+
+    def urlopen(self, req, timeout=None):
+        self.asked += 1
+        if self.served is None:
+            raise build.urllib.error.URLError("offline")
+        return io.BytesIO(json.dumps(self.served).encode())
+
+    def write(self, data, age):
+        with open(self.path, "w") as fh:
+            json.dump(data, fh)
+        t = build.time.time() - age
+        os.utime(self.path, (t, t))
+
+    def get(self, **kw):
+        with contextlib.redirect_stderr(io.StringIO()):
+            return build.get_json("https://api.example.test/x", "dex_en_tst.json", tries=1, **kw)
+
+    def test_an_age_limit_can_depend_on_the_cached_data(self):
+        self.assertEqual(self.get(max_age=lambda d: None), {"cards": [], "old": True})   # kept for good
+        self.assertEqual(self.asked, 0)
+        self.served = {"cards": [], "new": True}
+        self.assertEqual(self.get(max_age=lambda d: 3 * DAY), {"cards": [], "new": True})   # too old: asked again
+        with open(self.path) as fh:
+            self.assertEqual(json.load(fh), {"cards": [], "new": True})
+
+    def test_a_failed_refetch_uses_the_cached_copy_only_when_asked_to(self):
+        self.assertIsNone(self.get(max_age=DAY))
+        self.assertEqual(self.get(max_age=DAY, stale_ok=True), {"cards": [], "old": True})
+        build._down["api.example.test"] = 3   # a host given up on for this build still leaves the cached copy
+        self.assertEqual(self.get(max_age=DAY, stale_ok=True), {"cards": [], "old": True})
+
+    def test_a_damaged_cache_file_is_fetched_again(self):
+        with open(self.path, "w") as fh:
+            fh.write("{not json")
+        self.served = {"cards": []}
+        self.assertEqual(self.get(), {"cards": []})
 
 
 if __name__ == "__main__":
