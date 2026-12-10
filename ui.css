@@ -279,6 +279,18 @@ button{font-family:inherit}
 .lchart .gl{stroke:#EEF0F2;vector-effect:non-scaling-stroke}
 .lchart .ya{font-size:11px;fill:#989BA3;text-anchor:end}
 .lchart .xa{font-size:11px;fill:#989BA3;text-anchor:middle}
+.lchart .xa.xe{text-anchor:end}
+.lcwrap{position:relative}
+.lchart{touch-action:pan-y;cursor:crosshair}
+.lchart:focus{outline:none}
+.lchart:focus-visible{outline:2px solid var(--blue);outline-offset:4px;border-radius:6px}
+.lchart .lcguide{stroke:#B7BFD6;stroke-width:1;stroke-dasharray:3 3;vector-effect:non-scaling-stroke;visibility:hidden;pointer-events:none}
+.lchart .lcguide.on{visibility:visible}
+.lchart circle.on{fill:#1A36C4}
+.lctip{position:absolute;z-index:5;pointer-events:none;display:flex;flex-direction:column;gap:1px;padding:8px 11px;background:#fff;border:1px solid #E6E8EC;border-radius:10px;box-shadow:0 6px 18px rgba(22,24,29,.12);font-size:12px;line-height:1.35;white-space:nowrap;color:var(--ink-3)}
+.lctip[hidden]{display:none}
+.lctip .v{font-size:15px;font-weight:700;color:var(--ink)}
+.lctip .d{color:var(--ink-2)}
 .callout{margin:12px 0 0;padding:10px 14px;border-radius:12px;background:#EEF1FE;color:#1C3BC4;font-size:13px}
 .mvb h3{margin:0 0 14px;font:750 16px var(--display)}
 .bars{display:flex;align-items:flex-end;gap:10px;height:150px;padding-bottom:2px;border-bottom:1px solid #EEF0F2}

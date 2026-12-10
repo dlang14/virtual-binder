@@ -89,7 +89,8 @@
       (base !== cur ? '<div class="chg ' + cls(dv) + '">' + (dv > 0 ? "▲ " : dv < 0 ? "▼ " : "") + money(Math.abs(dv)) + " (" + pct(cur.totalCents, base.totalCents) + ") since " + esc(fmtDate(base.date)) +
         '<span class="muted"> · ' + (dc >= 0 ? dc + " card" + (dc === 1 ? "" : "s") + " added" : -dc + " fewer card" + (dc === -1 ? "" : "s")) + "</span></div>" : '<div class="muted">No earlier snapshot in this range.</div>') +
       (switched ? '<div class="callout">Prices switched from ' + BASIS(prevOf.basis) + " to " + BASIS(switched.basis) + " on " + esc(fmtDate(switched.date)) + ", so part of this change is that switch, not the market.</div>" : "") +
-      VB.lineChart(pts.map(function (x) { return { date: x.date, y: x.totalCents }; }), function (c) { return "$" + Math.round(c / 100).toLocaleString("en-US"); }, "Collection value over time") +
+      VB.lineChart(pts.map(function (x) { return { date: x.date, y: x.totalCents, note: x.cards + " card" + (x.cards === 1 ? "" : "s") }; }),
+        function (c) { return "$" + Math.round(c / 100).toLocaleString("en-US"); }, "Collection value over time", { tip: money }) +   // axis in dollars, hover to the cent
       '<p class="muted">' + pts.length + " snapshot" + (pts.length === 1 ? "" : "s") + " · one per build day, saved in <code>data/history/" + esc(H.folder) + "/</code></p></div>" +
       '<div class="vb-r">' + binderBars() + "</div></section>" +
       (curIdx !== S.length - 1 ? '<div class="warn">This build was filed under ' + esc(cur.date) + ", but newer snapshots exist.</div>" : "") +
