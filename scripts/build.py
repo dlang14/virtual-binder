@@ -34,8 +34,10 @@ from pricing import (CardCatalog, IdRegistry, JustTcgClient, PricingService, Ttl
 from pricing.collection import price_entries  # noqa: E402
 from pricing.net import get_keys  # noqa: E402
 from manage.store import row_keys  # noqa: E402
-from manage.originals import norm_name, ptcg_spellings  # noqa: E402
+from manage.originals import (CLASSIC_PTCG, norm_name, pick_print, print_images, ptcg_set_query, ptcg_spellings,  # noqa: E402
+                              tcgplayer_image)
 from imagefill import FOUND, MISS, FAILED, RETRY_MISS, ImageFill  # noqa: E402
+from freshness import catalog_max_age, tcgdex_ttl  # noqa: E402
 
 # PriceCharting console-name -> where the cards live.
 #   ptcg: Pokemon TCG API set ids (first one is the "main" set used for the missing-card view)
@@ -139,8 +141,8 @@ _catalogs = {}
 def set_catalogs():
     """TCGdex English set list and the Pokemon TCG API set list (cached; the API list is optional)."""
     if not _catalogs:
-        _catalogs["dex"] = get_json("https://api.tcgdex.net/v2/en/sets", "tcgdex_sets_en.json", max_age=7 * 86400) or []
-        d = get_json("https://api.pokemontcg.io/v2/sets?pageSize=250&select=id,name", "ptcg_sets.json", max_age=30 * 86400, tries=2)
+        _catalogs["dex"] = get_json("https://api.tcgdex.net/v2/en/sets", "tcgdex_sets_en.json", max_age=7 * 86400, stale_ok=True) or []
+        d = get_json("https://api.pokemontcg.io/v2/sets?pageSize=250&select=id,name", "ptcg_sets.json", max_age=30 * 86400, tries=2, stale_ok=True)
         _catalogs["ptcg"] = (d or {}).get("data", [])
     return _catalogs["dex"], _catalogs["ptcg"]
 
@@ -257,16 +259,29 @@ UA = {"User-Agent": "virtual-binder/1.0 (personal collection viewer)"}
 
 _down = {}  # host -> failed requests this build
 
-def get_json(url, cache_name, max_age=None, tries=5, timeout=60):
-    """GET a JSON URL, cached in data/cache/<cache_name>. max_age (seconds) refetches older cache files."""
-    cache_name = re.sub(r'[<>:"/\\|?*\s]', "_", cache_name)  # characters Windows (or any OS) can't use in a file name
-    path = os.path.join(CACHE, cache_name)
-    if os.path.exists(path) and (max_age is None or time.time() - os.path.getmtime(path) < max_age):
+_NO_CACHE = object()
+
+def _read_cache(path):
+    try:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
+    except (OSError, ValueError):   # missing or damaged: fetch it again
+        return _NO_CACHE
+
+def get_json(url, cache_name, max_age=None, tries=5, timeout=60, stale_ok=False):
+    """GET a JSON URL, cached in data/cache/<cache_name>. max_age refetches older cache files: seconds, or a function of
+    the cached data that returns seconds (None: keep it for good). stale_ok: when that refetch fails, use the older copy."""
+    cache_name = re.sub(r'[<>:"/\\|?*\s]', "_", cache_name)  # characters Windows (or any OS) can't use in a file name
+    path = os.path.join(CACHE, cache_name)
+    cached = _read_cache(path)
+    if cached is not _NO_CACHE:
+        limit = max_age(cached) if callable(max_age) else max_age
+        if limit is None or time.time() - os.path.getmtime(path) < limit:
+            return cached
+    stale = cached if stale_ok and cached is not _NO_CACHE else None
     host = urllib.parse.urlsplit(url).netloc
     if _down.get(host, 0) >= 3:  # 3 requests to this API have failed this build; use the other source instead of waiting
-        return None
+        return stale
     last = None
     for attempt in range(tries):
         try:
@@ -286,7 +301,10 @@ def get_json(url, cache_name, max_age=None, tries=5, timeout=60):
     _down[host] = _down.get(host, 0) + 1
     if _down[host] == 3:
         print(f"  ! {host} keeps failing; skipping it for the rest of this build (cards fall back to the other source)", file=sys.stderr)
-    return None
+    if stale is not None:
+        print(f"  ! using the cached copy of {cache_name} from {time.strftime('%Y-%m-%d', time.localtime(os.path.getmtime(path)))}",
+              file=sys.stderr)
+    return stale
 
 # ---- PriceCharting product photos: fallback for rows the card databases have no image for ----
 PC_HEADERS = {
@@ -361,13 +379,21 @@ def pc_photo(pc_id):
         json.dump(res, f)
     return res
 
+def image_state(url, timeout=15):
+    """FOUND when a HEAD request for the URL answers with an image, MISS when the server says there is none, else FAILED."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=UA, method="HEAD"), timeout=timeout) as r:
+            return FOUND if (r.headers.get("Content-Type") or "").startswith("image/") else MISS
+    except urllib.error.HTTPError as err:
+        return MISS if err.code in (403, 404, 410) else FAILED
+    except Exception:
+        return FAILED
+
 def ptcg_set(set_id):
     """All cards in a Pokemon TCG API set, in set order."""
     cards, page = [], 1
     while True:
-        q = urllib.parse.urlencode({"q": f"set.id:{set_id}", "pageSize": 250, "page": page,
-                                    "select": "id,name,number,images,rarity,set"})
-        d = get_json(f"https://api.pokemontcg.io/v2/cards?{q}", f"ptcg_{set_id}_{page}.json")
+        d = get_json(*ptcg_set_query(set_id, page))
         if not d:
             return None
         cards += d.get("data", [])
@@ -395,23 +421,37 @@ def ptcg_search(name, number):
                 return {"id": c["id"], "img": c["images"].get("large"), "thumb": c["images"].get("small")}
     return None
 
+def classic_print(sid, name, number):
+    """The Pokemon TCG API's picture of a classic reprint itself ({id, img, thumb}), from the set CLASSIC_PTCG names for the
+    TCGdex classic set `sid`, by original printed number and name. None when there is no such set or card."""
+    if sid not in CLASSIC_PTCG:
+        return None
+    url, cache = ptcg_set_query(CLASSIC_PTCG[sid])
+    hit = pick_print((get_json(url, cache) or {}).get("data"), name, number)
+    return {"id": hit["id"], **print_images(hit)} if hit else None
+
 def classic_reprint(cfg, base, num):
     """(card, confidence, method) for a row that is a classic reprint: the Classic Collection card with this name (and, when
-    two share a name, this printed number), showing the original print's image. None when no classic card fits."""
+    two share a name, this printed number), showing the reprint's own image, else the original print's. None when no
+    classic card fits."""
     for sid in cfg.get("classic_dex", []):
         fits = [c for c in dex_set(sid) or [] if name_score(base, c["name"]) >= 0.75 or norm_name(c["name"]) in norm_name(base)]
         if not fits:
             continue
         c = next((c for c in fits if PRINTED_NUMBERS.get(c["id"]) == norm_num(num)), fits[0])
-        match, orig = dict(c), ptcg_search(base, num)
+        match = dict(c)
+        own = classic_print(sid, c["name"], PRINTED_NUMBERS.get(c["id"]) or norm_num(num))
+        orig = own or ptcg_search(base, num)
         if orig:
             match["img"], match["thumb"] = orig["img"], orig["thumb"]
-            return match, 0.75, f"name in {sid}; image from original print {orig['id']}"
+            return match, 0.75, f"name in {sid}; image from {'the reprint' if own else 'original print'} {orig['id']}"
         return match, 0.6, f"name in {sid}; no image available"
     return None
 
 def dex_set(set_id, lang="en"):
-    d = get_json(f"https://api.tcgdex.net/v2/{lang}/sets/{urllib.parse.quote(set_id)}", f"dex_{lang}_{set_id}.json")
+    # Asked again every few days while the set can still change (TCGdex adds promos and images late); see freshness.py
+    d = get_json(f"https://api.tcgdex.net/v2/{lang}/sets/{urllib.parse.quote(set_id)}", f"dex_{lang}_{set_id}.json",
+                 max_age=tcgdex_ttl, stale_ok=True)
     if not d:
         return None
     out = []
@@ -424,10 +464,11 @@ def dex_set(set_id, lang="en"):
     out.sort(key=lambda c: num_key(c["number"]))
     return out
 
-def dex_card(card_id, lang="en", max_age=None):
-    """One TCGdex card with full details (types, category, pricing). Cached in data/cache/dexcard_<lang>_<id>.json."""
+def dex_card(card_id, lang="en", max_age=tcgdex_ttl):
+    """One TCGdex card with full details (types, category, pricing). Cached in data/cache/dexcard_<lang>_<id>.json, and
+    by default asked again every few days while it has no image or TCGplayer id yet."""
     return get_json(f"https://api.tcgdex.net/v2/{lang}/cards/{urllib.parse.quote(card_id)}",
-                    f"dexcard_{lang}_{card_id.replace('/', '_')}.json", max_age)
+                    f"dexcard_{lang}_{card_id.replace('/', '_')}.json", max_age, stale_ok=True)
 
 def image_lookups(pools):
     """Card-database lookups for rows matched without an image, then PriceCharting's photo (see scripts/imagefill.py)."""
@@ -471,10 +512,17 @@ def image_lookups(pools):
         return MISS, None
 
     def original_print(e):
-        # 30th Celebration classic reprints borrow the original card's image, as matching does.
+        # 30th Celebration classic reprints: the reprint's own picture, else the original card's, as matching does.
         cfg, m = cfg_of(e), e["match"]
         if not m or m["set"] not in cfg.get("classic_dex", []) or not e["number"]:
             return None
+        if m["set"] in CLASSIC_PTCG:
+            d = get_json(*ptcg_set_query(CLASSIC_PTCG[m["set"]]), **quick)
+            if d is None:
+                return FAILED, None
+            hit = pick_print(d.get("data"), m.get("apiName") or e["name"], PRINTED_NUMBERS.get(m["id"]) or e["number"])
+            if hit:
+                return found(**print_images(hit))
         for i, spelled in enumerate(ptcg_spellings(e["name"])):
             q = urllib.parse.urlencode({"q": f'name:"{spelled}" number:{e["number"]}', "pageSize": 10,
                                         "select": "id,name,number,images,set", "orderBy": "set.releaseDate"})
@@ -487,6 +535,25 @@ def image_lookups(pools):
                     return found(c["images"]["large"], c["images"].get("small"))
         return MISS, None
 
+    def tcgplayer(e):
+        # TCGplayer's product image, by the TCGplayer id TCGdex lists for the card (new promos often have one before an
+        # image). Checked before it is saved, since TCGplayer's CDN is not an API and answers 403 for an unknown id.
+        if cfg_of(e).get("lang", "en") != "en":
+            return None
+        cid = dex_twin(e, pools.get(e["console"], {}))
+        if not cid:
+            return None
+        d = get_json(f"https://api.tcgdex.net/v2/en/cards/{urllib.parse.quote(cid)}", f"dexcard_en_{cid.replace('/', '_')}.json",
+                     max_age=86400, **quick)
+        if d is None:
+            return FAILED, None
+        pid = CardCatalog.tcgplayer_id_in(d)
+        if not pid:
+            return MISS, None
+        imgs = tcgplayer_image(pid)
+        state = image_state(imgs["thumb"])
+        return found(**imgs) if state == FOUND else (state, None)
+
     def pricecharting(e):
         r = pc_photo(e["pcId"])
         if r.get("img"):
@@ -494,7 +561,8 @@ def image_lookups(pools):
         status = r.get("status")
         return (FAILED, None) if status is not None and (status == 0 or status in (403, 429) or status >= 500) else (MISS, None)
 
-    return [tcgdex_again, ptcg_in_sets, original_print], pricecharting
+    # TCGplayer's CDN answers reliably, so it goes before the Pokemon TCG API, which is then only asked when TCGplayer has nothing
+    return [tcgdex_again, original_print, tcgplayer, ptcg_in_sets], pricecharting
 
 def dex_twin(e, pool):
     """TCGdex card id for a matched row: the match itself, or the TCGdex card in the same set slot."""
@@ -529,7 +597,7 @@ def pick_price(pricing):
 
 def tcgdex_catalog():
     """Every English TCGdex set, newest first: [{id, name, total, official, serie}]."""
-    sets = get_json("https://api.tcgdex.net/v2/en/sets", "tcgdex_sets_en.json", max_age=7 * 86400) or []
+    sets = get_json("https://api.tcgdex.net/v2/en/sets", "tcgdex_sets_en.json", max_age=7 * 86400, stale_ok=True) or []
     serie_of = {}
     for sr in get_json("https://api.tcgdex.net/v2/en/series", "tcgdex_series_en.json", max_age=7 * 86400) or []:
         d = get_json(f"https://api.tcgdex.net/v2/en/series/{urllib.parse.quote(sr['id'])}", f"tcgdex_serie_en_{sr['id']}.json", max_age=7 * 86400)
@@ -541,7 +609,8 @@ def tcgdex_catalog():
 
 def completion_set(set_id):
     """Card list + market prices for one TCGdex set (Set Completion tab)."""
-    d = get_json(f"https://api.tcgdex.net/v2/en/sets/{urllib.parse.quote(set_id)}", f"dex_en_{set_id}.json")
+    d = get_json(f"https://api.tcgdex.net/v2/en/sets/{urllib.parse.quote(set_id)}", f"dex_en_{set_id}.json",
+                 max_age=tcgdex_ttl, stale_ok=True)
     if not d:
         return None
     cards = d.get("cards", [])
@@ -753,7 +822,7 @@ def price_rows(entries, pools, args):
         print("pricing: API keys present: " + (", ".join(sorted(keys)) or "none") + (
             "" if "JUSTTCG_API_KEY" in keys else "  (no JUSTTCG_API_KEY: cards keep their labelled PriceCharting price)"), file=sys.stderr)
     offline = args.price_cache_only
-    fetch = lambda url, name: get_json(url, name, max_age=7 * 86400 if name.startswith("dexsearch_") else None)
+    fetch = lambda url, name: get_json(url, name, max_age=lambda d: catalog_max_age(name, d), stale_ok=True)
     catalog = CardCatalog(fetch, None if offline else keys.get("PKMNPRICES_API_KEY"),
                           TtlCache(os.path.join(CACHE, "pricing_search.json"), 7 * 86400), max_pkmn_requests=args.max_pkmnprices_requests)
     provider = None if offline or "JUSTTCG_API_KEY" not in keys else JustTcgClient(keys["JUSTTCG_API_KEY"], args.max_justtcg_requests)

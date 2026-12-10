@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from manage import COLUMNS, CollectionService, CsvCollection, Rebuilder, ServiceError, load_aliases, load_printed_numbers  # noqa: E402
 from pricing import CardCatalog, IdRegistry  # noqa: E402
 from pricing.net import request_json  # noqa: E402
+from freshness import catalog_max_age  # noqa: E402
 
 STATIC = re.compile(r"^[A-Za-z0-9_.-]+\.(html|js|css)$")
 TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8"}
@@ -36,19 +37,30 @@ AFTER_CHANGE = ["--price-new-only", "--max-justtcg-requests", "3", "--max-pkmnpr
 
 
 def cached_fetcher(cache_dir):
-    """fetch_json(url, name) for the catalog: files in the build's cache folder (same names, so both share them)."""
+    """fetch_json(url, name) for the catalog: files in the build's cache folder (same names, so both share them).
+    TCGdex set lists and cards that may still change are asked again every few days (freshness.py); when that request
+    fails, the cached copy is used."""
     def fetch(url, name):
         path = os.path.join(cache_dir, re.sub(r'[<>:"/\\|?*\s]', "_", name))
-        max_age = 7 * 86400 if name.startswith("dexsearch_") else None
-        if os.path.exists(path) and (max_age is None or time.time() - os.path.getmtime(path) < max_age):
-            with open(path, encoding="utf-8") as f:
-                return json.load(f)
+        cached = None
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    cached = json.load(f)
+            except (OSError, ValueError):   # damaged: fetch it again
+                cached = None
+        if cached is not None:
+            max_age = catalog_max_age(name, cached)
+            if max_age is None or time.time() - os.path.getmtime(path) < max_age:
+                return cached
         res = request_json(url, tries=2, timeout=15)
         if res.status != 200 or not isinstance(res.data, (list, dict)):
-            return None
+            return cached
         os.makedirs(cache_dir, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        fd, tmp = tempfile.mkstemp(dir=cache_dir, suffix=".tmp")   # whole file or nothing: other threads read it meanwhile
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(res.data, f)
+        os.replace(tmp, path)
         return res.data
     return fetch
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: new promos never matched because TCGdex set lists were cached for good. A set list or card that can still change is now asked for again after 3 days, and the cached copy is used when TCGdex doesn't answer (`scripts/freshness.py`). In one collection this matched 12 of 14 unmatched promos.
+- Add cards and the image fill show TCGplayer's product image for cards TCGdex has a TCGplayer id but no picture for (most Mega Evolution promos).
+- 30th Classic Collection cards show the reprint's own picture from the Pokémon TCG API's `me55c` set (falling back to the original print), which also covers M Gardevoir EX, Rayquaza EX and Solgaleo GX.
+- Fix: a few failures from one image source (usually the Pokémon TCG API) no longer stop the other card-database image sources for the rest of the build.
 - Fix: 30th Classic Collection cards had no picture in Add cards and Set completion; both now show the original print's image, found by the server and cached (`/api/catalog/set-images`).
 - Fix: 30th Classic Collection cards added online had no picture and a $0 price. They now go in the 30th Celebration set under their original printed number (`scripts/manage/printed_numbers.json`).
 - Fix: a Classic Collection reprint whose number matches a main-set card (Pikachu & Zekrom GX #33) is no longer matched to that card by a weak name match.

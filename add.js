@@ -66,7 +66,9 @@
   }
   function resultHTML(c) {
     return '<div class="add-card" data-id="' + esc(c.id) + '">' +
-      (c.image ? '<img loading="lazy" src="' + esc(c.image) + '" alt="' + esc(c.name) + '">' : '<div class="noimg">No image</div>') +
+      // data-srcs lets the page's image error handler (app.js) swap a picture that fails to load for "No image"
+      (c.image ? '<img loading="lazy" src="' + esc(c.image) + '" alt="' + esc(c.name) + '" data-srcs="' + esc(JSON.stringify([{ u: c.image, s: "db" }])) +
+        '" data-i="0" data-fb-html="No image">' : '<div class="noimg">No image</div>') +
       "<div><h3>" + esc(c.name) + "</h3><div class=\"meta\">" + esc(c.set) + " · #" + esc(c.number) + (c.rarity ? " · " + esc(c.rarity) : "") + "</div>" +
       '<div class="meta">' + (c.tcgplayerId ? "TCGplayer ID " + esc(c.tcgplayerId) : "No TCGplayer ID in TCGdex yet; the build will look for one") + "</div>" +
       '<div class="add-ctl"><select aria-label="Printing" data-f="printing">' + c.printings.map(function (p) {
