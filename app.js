@@ -608,10 +608,79 @@
     }
     var path = pts.map(function (p, j) { return (j ? "L" : "M") + X(ts[j]).toFixed(1) + " " + Y(p.y).toFixed(1); }).join(" ");
     var area = pts.length > 1 ? '<path class="area" d="' + path + " L" + X(t1).toFixed(1) + " " + (Hh - B) + " L" + X(t0).toFixed(1) + " " + (Hh - B) + ' Z"/>' : "";
-    var dots = pts.map(function (p, j) { return '<circle cx="' + X(ts[j]).toFixed(1) + '" cy="' + Y(p.y).toFixed(1) + '" r="' + (j === pts.length - 1 ? 5 : 3.5) + '"><title>' + esc(fmtDate(p.date) + ": " + fmt(p.y)) + "</title></circle>"; }).join("");
-    return '<svg class="lchart" viewBox="0 0 ' + W + " " + Hh + '" role="img" aria-label="' + esc(label) + '"><defs><linearGradient id="lcfill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#2347E8" stop-opacity=".22"/><stop offset="1" stop-color="#2347E8" stop-opacity="0"/></linearGradient></defs>' +
-      grid + area + '<path class="line" d="' + path + '"/>' + dots + xl + "</svg>";
+    var dots = pts.map(function (p, j) { return '<circle cx="' + X(ts[j]).toFixed(1) + '" cy="' + Y(p.y).toFixed(1) + '" r="' + (j === pts.length - 1 ? 5 : 3.5) + '"/>'; }).join("");
+    // What the hover tooltip shows for each point (see lcShow): the value (o.tip, else fmt), the day, the change since the
+    // point before, and the point's own note (the Value tab passes the card count).
+    var tip = o.tip || fmt, read = pts.map(function (p, j) {
+      var prev = pts[j - 1], d = prev ? p.y - prev.y : 0;
+      return { x: +X(ts[j]).toFixed(1), y: +Y(p.y).toFixed(1), v: tip(p.y), day: fmtDay(p.date), note: p.note || "", dir: d > 0 ? "up" : d < 0 ? "down" : "",
+               chg: prev ? (d > 0 ? "▲ " : d < 0 ? "▼ " : "") + (d ? tip(Math.abs(d)) : "No change") + " since " + fmtDate(prev.date) : "" };
+    });
+    return '<div class="lcwrap"><svg class="lchart" viewBox="0 0 ' + W + " " + Hh + '" role="img" tabindex="0" aria-label="' + esc(label + " (arrow keys step through the days)") +
+      '" data-pts="' + esc(JSON.stringify(read)) + '"><defs><linearGradient id="lcfill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#2347E8" stop-opacity=".22"/><stop offset="1" stop-color="#2347E8" stop-opacity="0"/></linearGradient></defs>' +
+      grid + area + '<line class="lcguide" x1="0" x2="0" y1="' + Tp + '" y2="' + (Hh - B) + '"/><path class="line" d="' + path + '"/>' + dots + xl +
+      '</svg><div class="lctip" hidden></div></div>';
   }
+  var fmtDay = function (d) { var t = new Date(d + "T12:00:00"); return isNaN(t) ? d : t.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" }); };
+
+  // Hover, tap and keyboard readout for every lineChart: a guide line snaps to the nearest day and a tooltip shows its value.
+  // One set of document listeners serves every chart, since pages redraw their charts as HTML strings.
+  var lcOn = null;   // the chart showing a readout
+  function lcData(svg) { return svg._pts || (svg._pts = JSON.parse(svg.getAttribute("data-pts") || "[]")); }
+  function lcHide() {
+    if (!lcOn) return;
+    var svg = lcOn; lcOn = null;
+    svg.querySelector(".lcguide").classList.remove("on");
+    svg.querySelectorAll("circle.on").forEach(function (c) { c.classList.remove("on"); c.setAttribute("r", c.getAttribute("data-r")); });
+    var tipEl = svg.parentNode.querySelector(".lctip"); if (tipEl) tipEl.hidden = true;
+  }
+  function lcShow(svg, i) {
+    var pts = lcData(svg), p = pts[i], wrap = svg.parentNode, tipEl = wrap.querySelector(".lctip");
+    if (!p || !tipEl) return;
+    if (lcOn && lcOn !== svg) lcHide();
+    lcOn = svg; svg._i = i;
+    var g = svg.querySelector(".lcguide"); g.setAttribute("x1", p.x); g.setAttribute("x2", p.x); g.classList.add("on");
+    svg.querySelectorAll("circle").forEach(function (c, j) {
+      if (!c.hasAttribute("data-r")) c.setAttribute("data-r", c.getAttribute("r"));
+      c.classList.toggle("on", j === i); c.setAttribute("r", j === i ? 6 : c.getAttribute("data-r"));
+    });
+    tipEl.replaceChildren();   // text only (textContent), never HTML
+    [["v", p.v], ["d", p.day], ["c " + p.dir, p.chg], ["n", p.note]].forEach(function (row) {
+      if (!row[1]) return;
+      var el = document.createElement(row[0] === "v" ? "b" : "span"); el.className = row[0]; el.textContent = row[1]; tipEl.appendChild(el);
+    });
+    tipEl.hidden = false;
+    var vb = svg.viewBox.baseVal, r = svg.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+    var px = r.left - wr.left + p.x * r.width / vb.width, py = r.top - wr.top + p.y * r.height / vb.height;
+    var tw = tipEl.offsetWidth, th = tipEl.offsetHeight, top = py - th - 14;
+    tipEl.style.left = Math.max(0, Math.min(px - tw / 2, wr.width - tw)) + "px";
+    tipEl.style.top = (top < 0 ? py + 16 : top) + "px";   // below the point when there's no room above it
+  }
+  function lcNearest(svg, clientX) {
+    var pts = lcData(svg), r = svg.getBoundingClientRect(), x = (clientX - r.left) * svg.viewBox.baseVal.width / r.width, best = 0;
+    pts.forEach(function (p, j) { if (Math.abs(p.x - x) < Math.abs(pts[best].x - x)) best = j; });
+    return best;
+  }
+  function lcPointer(ev) {
+    var svg = ev.target.closest ? ev.target.closest("svg.lchart[data-pts]") : null;
+    if (!svg) { if (lcOn && lcOn !== document.activeElement) lcHide(); return; }
+    if (lcData(svg).length) lcShow(svg, lcNearest(svg, ev.clientX));
+  }
+  document.addEventListener("pointermove", lcPointer, { passive: true });
+  document.addEventListener("pointerdown", lcPointer, { passive: true });   // a tap shows a day on touch screens; a tap elsewhere hides it
+  document.addEventListener("focusin", function (ev) {
+    var svg = ev.target.closest ? ev.target.closest("svg.lchart[data-pts]") : null;
+    if (svg && lcData(svg).length) lcShow(svg, svg._i != null ? svg._i : lcData(svg).length - 1);
+  });
+  document.addEventListener("focusout", function (ev) { if (ev.target === lcOn) lcHide(); });
+  document.addEventListener("keydown", function (ev) {
+    var svg = ev.target.closest ? ev.target.closest("svg.lchart[data-pts]") : null;
+    if (!svg) return;
+    var n = lcData(svg).length, i = svg._i != null ? svg._i : n - 1;
+    var to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: n - 1 }[ev.key];
+    if (to == null) { if (ev.key === "Escape") lcHide(); return; }
+    ev.preventDefault(); lcShow(svg, Math.max(0, Math.min(n - 1, to)));
+  });
 
   // Shared helpers for the feature scripts (binders.js, home.js, ...), which load after this file.
   window.VB = {
