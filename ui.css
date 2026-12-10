@@ -279,6 +279,7 @@ button{font-family:inherit}
 .lchart .gl{stroke:#EEF0F2;vector-effect:non-scaling-stroke}
 .lchart .ya{font-size:11px;fill:#989BA3;text-anchor:end}
 .lchart .xa{font-size:11px;fill:#989BA3;text-anchor:middle}
+.lchart .xa.xe{text-anchor:end}
 .callout{margin:12px 0 0;padding:10px 14px;border-radius:12px;background:#EEF1FE;color:#1C3BC4;font-size:13px}
 .mvb h3{margin:0 0 14px;font:750 16px var(--display)}
 .bars{display:flex;align-items:flex-end;gap:10px;height:150px;padding-bottom:2px;border-bottom:1px solid #EEF0F2}

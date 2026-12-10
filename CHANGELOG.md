@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix: the Value chart cut off the last date label at its right edge ("Dec 10" read as "Dec 1"); the last label now ends at its point.
 - Fix: new promos never matched because TCGdex set lists were cached for good. A set list or card that can still change is now asked for again after 3 days, and the cached copy is used when TCGdex doesn't answer (`scripts/freshness.py`). In one collection this matched 12 of 14 unmatched promos.
 - Add cards and the image fill show TCGplayer's product image for cards TCGdex has a TCGplayer id but no picture for (most Mega Evolution promos).
 - 30th Classic Collection cards show the reprint's own picture from the Pokémon TCG API's `me55c` set (falling back to the original print), which also covers M Gardevoir EX, Rayquaza EX and Solgaleo GX.

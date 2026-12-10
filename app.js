@@ -602,7 +602,8 @@
       pts.forEach(function (p, j) {
         var x = xs[j], end = j === pts.length - 1;
         if (x - lastX < 56 || (!end && xs[pts.length - 1] - x < 56)) return;  // labels need about 56 units each
-        lastX = x; xl += '<text x="' + x.toFixed(1) + '" y="' + (Hh - 8) + '" class="xa">' + esc(fmtDate(p.date)) + "</text>";
+        // the last label ends at its point: centered there, it would run past the chart's right edge and be cut off
+        lastX = x; xl += '<text x="' + x.toFixed(1) + '" y="' + (Hh - 8) + '" class="xa' + (end && pts.length > 1 ? " xe" : "") + '">' + esc(fmtDate(p.date)) + "</text>";
       });
     }
     var path = pts.map(function (p, j) { return (j ? "L" : "M") + X(ts[j]).toFixed(1) + " " + Y(p.y).toFixed(1); }).join(" ");
