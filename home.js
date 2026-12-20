@@ -27,7 +27,7 @@
     if (sug) add(sug, { text: "Suggested", title: "Your most recently added card is in this binder" });
     var dex = VB.dexSummaries().filter(function (r) { return r.have; }).sort(function (a, b) { return b.have - a.have; })[0];
     add(dex);
-    custom().forEach(function (b) { add(b); });
+    custom().forEach(function (b) { add(b, b.shared && window.VB_HOSTED ? { text: "Shared", title: "Visible read-only in Friends\u2019 Binders" } : null); });
     sets.slice().sort(function (a, b) { return b.valueCents - a.valueCents; }).forEach(function (b) { add(b); });
     return out.map(function (x) { return coverHTML(x.b, x.tag); }).join("") + NEW;
   }
@@ -66,7 +66,7 @@
     var sets = D.sets.map(VB.setSummary), mine = custom(), n = sets.length + VB.REG.length + mine.length + 1;
     var presets = VB.binders ? VB.binders.presets : [];
     $("listView").innerHTML = '<div class="phead"><div><h1 class="title">Binders</h1><p class="subl">' + n + " binders: your own, one per set, and the Pokédex by region.</p></div></div>" +
-      '<div class="sec-h"><h2>Your binders</h2></div><div class="covers">' + mine.map(function (b) { return coverHTML(b); }).join("") + NEW + "</div>" +
+      '<div class="sec-h"><h2>Your binders</h2></div><div class="covers">' + mine.map(function (b) { return coverHTML(b, b.shared && window.VB_HOSTED ? { text: "Shared", title: "Visible read-only in Friends\u2019 Binders" } : null); }).join("") + NEW + "</div>" +
       (presets.length ? '<p class="presets">Start from a preset: ' + presets.map(function (p) { return '<button type="button" class="chipbtn" data-preset="' + esc(p.id) + '">' + esc(p.name) + "</button>"; }).join("") + "</p>" : "") +
       '<div class="sec-h"><h2>Sets</h2><span class="muted">' + sets.length + " sets you own cards from, plus all of them together</span></div>" +
       '<div class="covers">' + coverHTML(VB.allSummary()) + sets.map(function (b) { return coverHTML(b); }).join("") + "</div>" +

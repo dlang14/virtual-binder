@@ -12,6 +12,8 @@
     PATCH  /api/collection/entries/<row key>  {"condition"?, "qty"?}
     DELETE /api/collection/entries/<row key>
     GET    /api/binders  /  PUT /api/binders {"store"}   My Binders, saved per user
+    GET    /api/friends/binders                      Read-only list of other users' shared binders
+    GET    /api/friends/binders/<owner>/<id>         Read-only live view of one shared binder
     GET    /api/picks    /  PUT /api/picks {"picks"}     Pokédex picks ({dex number: entry key}), saved per user
     GET    /api/admin/users                          ADMIN only; each user's usage today vs. limits (UTC day)
     GET    /api/admin/justtcg                        ADMIN only; JustTCG quota (last reported) and requests per user
@@ -34,7 +36,7 @@ import urllib.parse
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Optional
 
-from . import SCRIPTS, auth, csvupload, keys
+from . import SCRIPTS, auth, csvupload, friends, keys
 from .builds import Builds
 from .limits import DailyLimits
 from .rest import HttpError, Request, error, respond
@@ -49,6 +51,7 @@ from pricing.net import request_json  # noqa: E402
 
 ENTRIES = "/api/collection/entries/"
 ADMIN_USER = re.compile(r"^/api/admin/users/([A-Za-z0-9@._+-]{1,128})/(disable|enable)$")
+FRIEND_BINDER = re.compile(r"^/api/friends/binders/([^/]+)/([^/]+)$")
 JSON_LIMIT = 64_000
 BINDERS_LIMIT = 350_000
 PICKS_LIMIT = 120_000
@@ -124,6 +127,17 @@ class App:
             return {"store": json.loads(text) if text else None}
         if (m, path) == ("PUT", "/api/binders"):
             return self.save_binders(p, req.json(BINDERS_LIMIT))
+        if path == "/api/friends/binders" or path.startswith("/api/friends/"):
+            if m != "GET":
+                raise HttpError(405, "friends' binders are read-only")
+            if path == "/api/friends/binders":
+                return friends.list_shared_binders(p, self.table, self.objects, self.directory)
+            fhit = FRIEND_BINDER.match(path)
+            if fhit:
+                oid = urllib.parse.unquote(fhit.group(1))
+                bid = urllib.parse.unquote(fhit.group(2))
+                return friends.get_shared_binder(p, oid, bid, self.table, self.objects, self.directory)
+            raise HttpError(404, "no such route")
         if (m, path) == ("GET", "/api/picks"):
             text = self.table.get_picks(p.sub)
             return {"picks": json.loads(text) if text else None}

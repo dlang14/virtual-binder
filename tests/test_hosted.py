@@ -832,6 +832,160 @@ class S3MissingKeys(unittest.TestCase):
                 self.objects(code).exists("users/u/collection.csv")
 
 
+
+
+class FriendsBinders(unittest.TestCase):
+    def setUp(self):
+        self.table = MemoryTable()
+        self.objects = MemoryObjects()
+        self.clock = Clock()
+        self.directory = MemoryDirectory([
+            {"username": "u-alice", "sub": "sub-alice", "email": "alice@example.test", "name": "Alice Trainer", "status": "CONFIRMED", "enabled": True, "groups": ["USER"]},
+            {"username": "u-bob", "sub": "sub-bob", "email": "bob@example.test", "name": "", "status": "CONFIRMED", "enabled": True, "groups": ["ADMIN"]},
+            {"username": "u-off", "sub": "sub-off", "email": "off@example.test", "name": "Disabled User", "status": "CONFIRMED", "enabled": False, "groups": ["USER"]},
+            {"username": "u-nogrp", "sub": "sub-nogrp", "email": "nogrp@example.test", "name": "No Group", "status": "CONFIRMED", "enabled": True, "groups": []},
+        ])
+        self.app = App(Settings("t", "b", "p", CLIENT, "fn"), self.table, self.objects, self.directory, RecordingInvoker(), self.clock)
+
+    def call(self, method, path, body=None, sub="sub-bob", groups="[ADMIN]"):
+        r = self.app.handle(event(method, path, body=body, sub=sub, groups=groups))
+        return r["statusCode"], json.loads(r["body"])
+
+    def put_view(self, sub, entries, sets=None, generated="2026-12-20 08:00 UTC"):
+        payload = {"generated": generated, "sets": sets or [{"key": "Pokemon Base Set", "name": "Base Set"}], "entries": entries}
+        raw = ("// Generated\nwindow.BINDER_DATA = " + json.dumps(payload) + ";\n").encode("utf-8")
+        self.objects.put(keys.view(sub), raw, "application/javascript")
+
+    def sample_entry(self, key="100|Raw|0", pc_id="100", name="Charizard", cents=50000, img="https://img.test/zard.png"):
+        return {
+            "key": key, "pcId": pc_id, "product": f"{name} #4", "console": "Pokemon Base Set",
+            "name": name, "variant": "Holo", "number": "4", "grade": "Raw", "graded": False,
+            "condition": "Near Mint", "notes": "secret purchase note", "folder": "vault",
+            "qty": 2, "unitCents": cents, "valueCents": cents * 2, "costCents": 12345,
+            "dateEntered": "2026-01-01",
+            "images": [{"img": img, "thumb": img, "source": "db"}],
+            "species": [6],
+            "price": {"cond": "NM", "state": "priced", "cents": cents},
+            "match": {"rarity": "Holo Rare"},
+        }
+
+    def test_default_private_and_toggle_share_on_off(self):
+        self.put_view("sub-alice", [self.sample_entry()])
+        # Default (no shared flag), explicit false, and non-boolean truthy are all private
+        st, _ = self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
+            {"id": "b1", "name": "Private Default", "layout": 3, "pages": [[{"k": "100|Raw|0"}]]},
+            {"id": "b2", "name": "Explicit False", "layout": 3, "shared": False, "pages": [[{"k": "100|Raw|0"}]]},
+            {"id": "b3", "name": "Bad String", "layout": 3, "shared": "true", "pages": [[{"k": "100|Raw|0"}]]},
+        ]}}, sub="sub-alice", groups="[USER]")
+        self.assertEqual(st, 200)
+
+        st, body = self.call("GET", "/api/friends/binders", sub="sub-bob")
+        self.assertEqual(st, 200)
+        self.assertEqual(body["binders"], [])
+
+        # Toggle b1 to shared=True
+        st, _ = self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
+            {"id": "b1", "name": "Shared Zards", "layout": 3, "shared": True, "pages": [[{"k": "100|Raw|0"}, {"dex": 133}, None]]},
+            {"id": "b2", "name": "Still Private", "layout": 3, "shared": False, "pages": [[{"k": "100|Raw|0"}]]},
+        ]}}, sub="sub-alice", groups="[USER]")
+        self.assertEqual(st, 200)
+
+        st, body = self.call("GET", "/api/friends/binders", sub="sub-bob")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(body["binders"]), 1)
+        b = body["binders"][0]
+        self.assertEqual(b["ownerName"], "Alice Trainer")
+        self.assertEqual(b["ownerEmail"], "alice@example.test")
+        self.assertEqual(b["name"], "Shared Zards")
+        self.assertEqual((b["cardCount"], b["placeholderCount"], b["valueCents"]), (1, 1, 50000))
+        self.assertNotIn("sub-alice", json.dumps(body))
+
+        # Private binder b2 is 404 even when guessing id with Alice's ownerId
+        st, _ = self.call("GET", f"/api/friends/binders/{b['ownerId']}/b2", sub="sub-bob")
+        self.assertEqual(st, 404)
+
+        # Unsharing b1 immediately removes it from list and detail
+        self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
+            {"id": "b1", "name": "Shared Zards", "layout": 3, "shared": False, "pages": [[{"k": "100|Raw|0"}]]},
+        ]}}, sub="sub-alice", groups="[USER]")
+        st, body = self.call("GET", "/api/friends/binders", sub="sub-bob")
+        self.assertEqual((st, body["binders"]), (200, []))
+        st, _ = self.call("GET", f"/api/friends/binders/{b['ownerId']}/b1", sub="sub-bob")
+        self.assertEqual(st, 404)
+
+    def test_live_updates_and_data_isolation(self):
+        secret_card = self.sample_entry(key="999|Raw|0", pc_id="999", name="Secret Unshared Card", cents=99999)
+        self.put_view("sub-alice", [self.sample_entry(cents=50000), secret_card])
+        self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
+            {"id": "b1", "name": "Fire Binder", "layout": 3, "shared": True, "pages": [[{"k": "100|Raw|0"}, {"dex": 6}, None]]},
+        ]}}, sub="sub-alice", groups="[USER]")
+
+        _, listed = self.call("GET", "/api/friends/binders", sub="sub-bob")
+        oid = listed["binders"][0]["ownerId"]
+
+        st, detail = self.call("GET", f"/api/friends/binders/{oid}/b1", sub="sub-bob")
+        self.assertEqual(st, 200)
+        raw_json = json.dumps(detail)
+        self.assertNotIn("Secret Unshared Card", raw_json)
+        self.assertNotIn("costCents", raw_json)
+        self.assertNotIn("secret purchase note", raw_json)
+        self.assertNotIn("sub-alice", raw_json)
+        card = detail["binder"]["pages"][0][0]["card"]
+        self.assertEqual((card["name"], card["unitCents"], card["setName"]), ("Charizard", 50000, "Base Set"))
+        self.assertEqual(detail["binder"]["pages"][0][1], {"dex": 6})
+
+        # Owner updates binder name/layout AND card price in S3 -> friend sees live updates immediately
+        self.put_view("sub-alice", [self.sample_entry(cents=75000), secret_card])
+        self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
+            {"id": "b1", "name": "Updated Fire Binder", "layout": 4, "shared": True, "pages": [[{"k": "100|Raw|0"}]]},
+        ]}}, sub="sub-alice", groups="[USER]")
+
+        st, detail2 = self.call("GET", f"/api/friends/binders/{oid}/b1", sub="sub-bob")
+        self.assertEqual(st, 200)
+        self.assertEqual((detail2["binder"]["name"], detail2["binder"]["layout"], detail2["binder"]["valueCents"]),
+                         ("Updated Fire Binder", 4, 75000))
+        self.assertEqual(len(detail2["binder"]["pages"][0]), 16)
+
+    def test_excludes_self_disabled_and_groupless_and_falls_back_to_email(self):
+        # Bob has no Cognito name -> ownerName falls back to email; Alice sees Bob, Bob does not see himself
+        self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "bb", "binders": [
+            {"id": "bb", "name": "Bob Binder", "layout": 3, "shared": True, "pages": [[]]},
+        ]}}, sub="sub-bob", groups="[ADMIN]")
+        # Disabled and groupless users also have shared binders in DynamoDB
+        self.table.put_binders("sub-off", json.dumps({"binders": [{"id": "o1", "name": "Off", "layout": 3, "shared": True, "pages": [[]]}]}), 1)
+        self.table.put_binders("sub-nogrp", json.dumps({"binders": [{"id": "n1", "name": "NoGrp", "layout": 3, "shared": True, "pages": [[]]}]}), 1)
+
+        st, bob_view = self.call("GET", "/api/friends/binders", sub="sub-bob", groups="[ADMIN]")
+        self.assertEqual((st, bob_view["binders"]), (200, []))
+
+        st, alice_view = self.call("GET", "/api/friends/binders", sub="sub-alice", groups="[USER]")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(alice_view["binders"]), 1)
+        self.assertEqual((alice_view["binders"][0]["ownerName"], alice_view["binders"][0]["ownerEmail"]),
+                         ("bob@example.test", "bob@example.test"))
+
+    def test_friends_endpoints_are_strictly_read_only_and_own_writes_are_isolated(self):
+        self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
+            {"id": "b1", "name": "Alice Original", "layout": 3, "shared": True, "pages": [[]]},
+        ]}}, sub="sub-alice", groups="[USER]")
+        _, listed = self.call("GET", "/api/friends/binders", sub="sub-bob")
+        oid = listed["binders"][0]["ownerId"]
+
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            st1, _ = self.call(method, "/api/friends/binders", {"store": {"binders": []}}, sub="sub-bob")
+            st2, _ = self.call(method, f"/api/friends/binders/{oid}/b1", {"name": "Hacked"}, sub="sub-bob")
+            self.assertEqual(st1, 405, method)
+            self.assertEqual(st2, 405, method)
+
+        # Bob writing to /api/binders only affects Bob, never Alice
+        self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
+            {"id": "b1", "name": "Bob Own", "layout": 3, "shared": False, "pages": [[]]},
+        ]}}, sub="sub-bob")
+        st, alice_after = self.call("GET", "/api/binders", sub="sub-alice", groups="[USER]")
+        self.assertEqual(st, 200)
+        self.assertEqual(alice_after["store"]["binders"][0]["name"], "Alice Original")
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -73,6 +73,9 @@ button{font-family:inherit}
 .btn{background:#fff;color:var(--ink);border:1px solid #DCDEE3;border-radius:999px;padding:7px 14px;font:500 13px var(--font);cursor:pointer}
 .btn:hover{border-color:#B8BCC4;background:#fff}
 .btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn.share-on{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn.share-on:hover{background:var(--blue);border-color:var(--blue);opacity:.92}
+.share-pill{display:inline-block;vertical-align:middle;margin-left:8px;padding:3px 9px;border-radius:999px;background:rgba(43,108,176,.14);color:var(--blue);font:600 12px/1.2 var(--font)}
 .btn.sm{padding:4px 10px;font-size:12px}
 .seg{display:inline-flex;background:#E0E1E4;border-radius:999px;padding:3px;gap:2px}
 .seg button,.seg button:first-of-type,.seg button:last-of-type{border:0;border-radius:999px;background:transparent;color:var(--ink-2);padding:6px 14px;font:600 13px var(--font);cursor:pointer}

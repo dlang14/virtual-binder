@@ -48,7 +48,7 @@
       return out;
     });
     if (!pages.length) pages.push(emptyPage(n));
-    return { id: String(b.id || uid()), name: String(b.name || "Untitled binder").slice(0, 80), layout: n, pages: pages };
+    return { id: String(b.id || uid()), name: String(b.name || "Untitled binder").slice(0, 80), layout: n, pages: pages, shared: !!b.shared };
   }
   function load() {
     var raw = null;
@@ -220,7 +220,7 @@
   }
   function summary(b) {
     var st = stats(b);
-    return { id: "custom:" + b.id, kind: "custom", bid: b.id, name: b.name, color: VB.colorFor(b.id), go: "mybinder/" + b.id, have: st.filled, total: st.total,
+    return { id: "custom:" + b.id, kind: "custom", bid: b.id, name: b.name, shared: !!b.shared, color: VB.colorFor(b.id), go: "mybinder/" + b.id, have: st.filled, total: st.total,
       pct: st.total ? st.filled / st.total : 0, valueCents: st.val, cards: st.filled, cover: coverOf(b),
       line: st.filled + " card" + (st.filled === 1 ? "" : "s") + " you own · " + money(st.val) };
   }
@@ -243,9 +243,10 @@
     var selName = ui.sel ? (ui.sel.from === "tray" ? (ui.sel.slot.k ? D.entries[entryIndex(ui.sel.slot.k)].product : DEX[ui.sel.slot.dex - 1].name + " placeholder") : "pocket " + (ui.sel.s + 1) + " on page " + (ui.sel.p + 1)) : "";
     v.innerHTML = '<nav class="crumb"><a href="#binders" data-go="binders">Binders</a><span>/</span><b>' + esc(b.name) + "</b></nav>" +
       '<div class="bhead"><div class="bh-l"><span class="bthumb" style="--bc:' + sm.color + '">' + (sm.cover ? '<img src="' + esc(sm.cover[0].thumb || sm.cover[0].img) + '" alt="">' : "") + "</span>" +
-      '<div><h1 class="title">' + esc(b.name) + '</h1><p class="subl">' + st.filled + " card" + (st.filled === 1 ? "" : "s") + " · " + money(st.val) + " · " + b.pages.length + " page" + (b.pages.length === 1 ? "" : "s") +
+      '<div><h1 class="title">' + esc(b.name) + (window.VB_HOSTED && b.shared ? ' <span class="share-pill">Shared</span>' : "") + '</h1><p class="subl">' + st.filled + " card" + (st.filled === 1 ? "" : "s") + " · " + money(st.val) + " · " + b.pages.length + " page" + (b.pages.length === 1 ? "" : "s") +
       (st.ph ? " · " + st.ph + " placeholder" + (st.ph === 1 ? "" : "s") : "") + (st.gone ? " · " + st.gone + " no longer owned" : "") + "</p></div></div>" +
       '<div class="bh-r"><span class="seg layout" role="group" aria-label="Page layout"><button data-layout="3" class="' + (n === 3 ? "on" : "") + '">3×3</button><button data-layout="4" class="' + (n === 4 ? "on" : "") + '">4×4</button></span>' +
+      (window.VB_HOSTED ? '<button class="btn' + (b.shared ? " share-on" : "") + '" data-act="share" aria-pressed="' + (b.shared ? "true" : "false") + '" title="' + (b.shared ? "Shared read-only in Friends\u2019 Binders — click to make private" : "Share this binder read-only in Friends\u2019 Binders") + '">' + (b.shared ? "Shared" : "Share") + "</button>" : "") +
       '<button class="btn" data-act="addpage">Add page</button><button class="btn" data-act="compact" title="Move cards up to fill gaps">Close gaps</button>' +
       '<button class="btn" data-act="rename">Rename</button><button class="btn" data-act="delete">Delete</button>' +
       '<button class="btn" data-act="export">Export</button><button class="btn" data-act="import">Import</button>' + fileInput() + "</div></div>" + warn() +
@@ -373,6 +374,8 @@
     var b = cur();
     if (name === "new") {
       var nb = createPrompt(); if (nb) { ui.sel = null; VB.go("mybinder", nb.id); }
+    } else if (name === "share") {
+      b.shared = !b.shared; commit();
     } else if (name === "rename") {
       var r = prompt("Rename binder:", b.name); if (!r || !r.trim()) return; b.name = r.trim().slice(0, 80); commit();
     } else if (name === "delete") {

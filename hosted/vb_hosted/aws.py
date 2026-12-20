@@ -213,6 +213,7 @@ class CognitoDirectory:
         attrs = {a["Name"]: a["Value"] for a in u.get("Attributes", u.get("UserAttributes", []))}
         created = u.get("UserCreateDate")
         return {"username": u["Username"], "sub": attrs.get("sub", u["Username"]), "email": attrs.get("email", ""),
+                "name": attrs.get("name") or attrs.get("preferred_username") or "",
                 "status": u.get("UserStatus", ""), "enabled": bool(u.get("Enabled", True)), "groups": sorted(groups),
                 "created": created.isoformat() if created else None}
 

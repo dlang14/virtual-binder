@@ -44,7 +44,14 @@ html.vb-locked body > :not(#vbAuth) { display: none !important; }
 .vb-chip.full { color: var(--bad); background: transparent; box-shadow: inset 0 0 0 1px var(--bad); }
 .vb-chip.full b { color: var(--bad); }
 .vb-user button.danger { background: transparent; color: var(--bad); border: 1px solid var(--bad); flex: none; }
-#accountView[hidden], #adminView[hidden] { display: none; }
+#friendsView[hidden], #accountView[hidden], #adminView[hidden] { display: none; }
+.vb-ro-badge { display: inline-block; vertical-align: middle; margin-left: 8px; padding: 3px 9px; border-radius: 999px;
+  background: rgba(var(--fg-rgb), .08); color: var(--ink-2); font: 600 12px/1.2 var(--font); }
+.vb-ro-slot { cursor: default; }
+.vb-ro-slot.filled { cursor: pointer; }
+.vb-ro-slot.empty { border-style: solid; opacity: .55; }
+.vb-friend-pages { max-width: 1080px; }
+.zchips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
 
 /* ---- phones: safe areas, a scrolling tab bar, 44px touch targets, nothing wider than the screen ---- */
 html, body { max-width: 100%; overflow-x: hidden; overflow-x: clip; }
