@@ -206,15 +206,17 @@
   function loadApp() {
     appStarted = true;
     var tabs = document.querySelector(".tabs");
-    tabs.insertAdjacentHTML("beforeend", '<button data-tab="account" role="tab">Account</button>' + (me.isAdmin ? '<button data-tab="admin" role="tab">Admin</button>' : ""));
+    tabs.insertAdjacentHTML("beforeend", '<button data-tab="friends" role="tab">Friends</button><button data-tab="account" role="tab">Account</button>' + (me.isAdmin ? '<button data-tab="admin" role="tab">Admin</button>' : ""));
     var foot = $("foot");
-    foot.insertAdjacentHTML("beforebegin", '<main id="accountView" hidden></main>' + (me.isAdmin ? '<main id="adminView" hidden></main>' : ""));
+    foot.insertAdjacentHTML("beforebegin", '<main id="friendsView" hidden></main><main id="accountView" hidden></main>' + (me.isAdmin ? '<main id="adminView" hidden></main>' : ""));
     return C.scripts.reduce(function (p, s) { return p.then(function () { return script(s); }); }, Promise.resolve()).then(function () {
       if (!window.VB) throw new Error("the page data didn't load");
+      window.VB.registerTab("friends", "friendsView", friends, "friends");
       window.VB.registerTab("account", "accountView", account, "account");
       if (me.isAdmin) window.VB.registerTab("admin", "adminView", admin, "admin");
-      var h = location.hash.slice(1);
-      if (h === "account" || (h === "admin" && me.isAdmin)) window.VB.showTab(h);
+      var h = location.hash.slice(1), cut = h.indexOf("/"), head = cut < 0 ? h : h.slice(0, cut), arg = null;
+      if (cut >= 0) { try { arg = decodeURIComponent(h.slice(cut + 1)); } catch (err) { arg = h.slice(cut + 1); } }
+      if (head === "friends" || head === "account" || (head === "admin" && me.isAdmin)) window.VB.showTab(head, arg);
       var g = $("vbAuth"); if (g) g.remove();
       document.documentElement.classList.remove("vb-locked");
       watchFill();
@@ -269,13 +271,154 @@
       Storage.prototype.setItem = function (k, v) {
         realSet.call(this, k, v);
         var c = SYNCED[k];
-        if (c && this === window.localStorage) { clearTimeout(c.timer); c.timer = setTimeout(function () { push(c, v); }, 1200); }
+        if (c && this === window.localStorage) { c.pending = v; clearTimeout(c.timer); c.timer = setTimeout(function () { var t = c.pending; c.pending = null; push(c, t); }, 400); }
       };
+      window.addEventListener("pagehide", function () {
+        Object.keys(SYNCED).forEach(function (k) {
+          var c = SYNCED[k];
+          if (c.pending != null) { clearTimeout(c.timer); var t = c.pending; c.pending = null; push(c, t); }
+        });
+      });
     });
   }
   function push(c, text) {
     var body = {}; try { body[c.field] = JSON.parse(text); } catch (e) { return; }
     api("PUT", c.path, body).catch(function (e) { console.warn(c.path + " not saved:", e.message); });
+  }
+
+
+  // ---- Friends tab: live read-only view of other users' shared binders ----
+  var friendState = { key: null, data: null, at: 0, req: 0, bound: false };
+  function friends(arg) {
+    var v = $("friendsView"); if (!v) return;
+    if (!friendState.bound) {
+      friendState.bound = true;
+      window.VB.bindPager(v, function () { return friendState.at; }, function (at) { friendState.at = at; renderFriendBinder(); });
+      v.addEventListener("click", function (ev) {
+        var pk = ev.target.closest(".vb-ro-slot.filled[data-fp]");
+        if (!pk || !friendState.data) return;
+        var pg = friendState.data.binder.pages[+pk.getAttribute("data-fp")];
+        var slot = pg && pg[+pk.getAttribute("data-fs")];
+        if (slot && slot.card) openFriendZoom(slot.card, friendState.data);
+      });
+    }
+    if (arg && arg.indexOf(":") > 0) {
+      var cut = arg.indexOf(":"), oid = arg.slice(0, cut), bid = arg.slice(cut + 1);
+      var keep = friendState.key === arg && friendState.data;
+      if (keep) renderFriendBinder();
+      loadFriendBinder(oid, bid, arg, !!keep);
+      return;
+    }
+    friendState.key = null; friendState.data = null; friendState.at = 0;
+    loadFriendList();
+  }
+  function loadFriendList() {
+    var v = $("friendsView"), seq = ++friendState.req;
+    v.innerHTML = '<div class="phead"><div><h1 class="title">Friends\u2019 Binders</h1><p class="subl">Shared binders from other users (read-only).</p></div></div><p class="muted">Loading shared binders…</p>';
+    api("GET", "/api/friends/binders").then(function (out) {
+      if (seq !== friendState.req) return;
+      var list = (out && out.binders) || [];
+      if (!list.length) {
+        v.innerHTML = '<div class="phead"><div><h1 class="title">Friends\u2019 Binders</h1><p class="subl">Shared binders from other users (read-only).</p></div></div>' +
+          '<div class="bempty"><h2>No shared binders yet</h2><p>When another user marks one of their binders as <b>Shared</b>, it appears here automatically and stays up to date with their changes.</p>' +
+          '<p class="hint">Want to share one of yours? Open any binder under <a href="#binders" data-go="binders">Binders</a> and click <b>Share</b>.</p></div>';
+        return;
+      }
+      var groups = [], byOwner = {};
+      list.forEach(function (b) {
+        var g = byOwner[b.ownerId];
+        if (!g) { g = byOwner[b.ownerId] = { ownerId: b.ownerId, ownerName: b.ownerName, ownerEmail: b.ownerEmail, binders: [] }; groups.push(g); }
+        g.binders.push(b);
+      });
+      var VB = window.VB;
+      v.innerHTML = '<div class="phead"><div><h1 class="title">Friends\u2019 Binders</h1><p class="subl">' + list.length + " shared binder" + (list.length === 1 ? "" : "s") +
+        " from " + groups.length + " friend" + (groups.length === 1 ? "" : "s") + " · read-only, always live.</p></div></div>" +
+        groups.map(function (g) {
+          var meta = (g.ownerEmail && g.ownerEmail !== g.ownerName ? g.ownerEmail + " · " : "") + g.binders.length + " shared binder" + (g.binders.length === 1 ? "" : "s");
+          return '<div class="sec-h"><h2>' + esc(g.ownerName) + '</h2><span class="muted">' + esc(meta) + '</span></div><div class="covers">' +
+            g.binders.map(function (b) {
+              var color = VB.colorFor(g.ownerId + ":" + b.id), thumb = b.cover && b.cover[0] ? (b.cover[0].thumb || b.cover[0].img) : "";
+              var total = Math.max(1, (b.pageCount || 1) * b.layout * b.layout), pct = Math.round(100 * Math.min(1, (b.cardCount || 0) / total));
+              var line = b.cardCount + " card" + (b.cardCount === 1 ? "" : "s") + (b.sharePrices && b.valueCents != null ? " · " + VB.money(b.valueCents) : "");
+              var target = "friends/" + g.ownerId + ":" + b.id;
+              return '<a class="bcover" href="#' + esc(target) + '" data-go="' + esc(target) + '" style="--bc:' + color + '">' +
+                '<span class="cv3d"><span class="cv-spine"></span>' + (thumb ? '<span class="cv-card"><img loading="lazy" src="' + esc(thumb) + '" alt=""></span>' : '<span class="cv-blank">' + esc(b.name) + "</span>") +
+                '<span class="cv-tag" title="Read-only shared binder">Read-only</span></span>' +
+                '<span class="cv-name">' + esc(b.name) + '</span><span class="cv-line">' + esc(line) + '</span><span class="cv-bar"><i style="width:' + pct + '%"></i></span></a>';
+            }).join("") + "</div>";
+        }).join("");
+    }).catch(function (e) {
+      if (seq !== friendState.req) return;
+      v.innerHTML = '<div class="phead"><div><h1 class="title">Friends\u2019 Binders</h1></div></div><p class="vb-err" role="alert">Couldn\u2019t load friends\u2019 binders: ' + esc(e.message) + "</p>";
+    });
+  }
+  function loadFriendBinder(oid, bid, key, silent) {
+    var v = $("friendsView"), seq = ++friendState.req;
+    friendState.key = key;
+    if (!silent) {
+      friendState.data = null; friendState.at = 0;
+      v.innerHTML = '<nav class="crumb"><a href="#friends" data-go="friends">Friends</a><span>/</span><b>Loading…</b></nav><p class="muted">Loading shared binder…</p>';
+    }
+    api("GET", "/api/friends/binders/" + encodeURIComponent(oid) + "/" + encodeURIComponent(bid)).then(function (data) {
+      if (seq !== friendState.req) return;
+      friendState.data = data;
+      if (!silent) friendState.at = 0;
+      renderFriendBinder();
+    }).catch(function (e) {
+      if (seq !== friendState.req) return;
+      var msg = e.status === 404 ? "This binder is no longer shared or doesn\u2019t exist." : e.message;
+      v.innerHTML = '<nav class="crumb"><a href="#friends" data-go="friends">Friends</a><span>/</span><b>Unavailable</b></nav>' +
+        '<div class="bempty"><h2>Binder unavailable</h2><p>' + esc(msg) + '</p><p><button type="button" class="btn primary" data-go="friends">Back to Friends\u2019 Binders</button></p></div>';
+    });
+  }
+  function friendSlotHTML(slot, p, s, showPrices) {
+    var VB = window.VB;
+    if (!slot) return '<div class="vslot empty bslot vb-ro-slot"></div>';
+    if (slot.dex) {
+      var k = VB.DEX[slot.dex - 1];
+      if (!k) return '<div class="vslot empty bslot vb-ro-slot"></div>';
+      return '<div class="vslot miss dex bslot ph vb-ro-slot" title="' + esc(k.name + " · placeholder") + '">' +
+        '<img class="sil" src="' + esc(k.art) + '" alt=""><span class="mno">' + VB.pad3(k.dex) + '</span><span class="mnm">' + esc(k.name) + "</span></div>";
+    }
+    if (slot.gone || !slot.card) {
+      return '<div class="vslot miss bslot gone vb-ro-slot"><span class="mnm"><b>No longer in collection</b></span></div>';
+    }
+    var c = slot.card, art = c.species && c.species[0] && VB.DEX[c.species[0] - 1] ? VB.DEX[c.species[0] - 1].art : null;
+    return '<div class="vslot own bslot filled vb-ro-slot' + VB.pcCls(c.images) + '" data-fp="' + p + '" data-fs="' + s + '" title="' + esc(c.product + " · " + c.setName + " #" + c.number + " · click for details") + '">' +
+      VB.imgTag(c.images, { alt: c.name, art: c.images && c.images.length ? art : null, fbHtml: VB.placeholder(c.name, c.console, c.number) }) +
+      (showPrices && c.unitCents != null ? '<span class="vprice">' + VB.money(c.unitCents) + "</span>" : "") + (c.qty > 1 ? '<span class="vqty">×' + c.qty + "</span>" : "") + "</div>";
+  }
+  function renderFriendBinder() {
+    var v = $("friendsView"), data = friendState.data;
+    if (!v || !data) return;
+    var VB = window.VB, b = data.binder, n = b.layout === 4 ? 4 : 3, color = VB.colorFor(data.ownerId + ":" + b.id);
+    friendState.at = VB.clampAt(friendState.at, b.pages.length);
+    var showPrices = !!(b.sharePrices && b.valueCents != null);
+    var pages = b.pages.map(function (pg, p) { return pg.map(function (slot, s) { return friendSlotHTML(slot, p, s, showPrices); }); });
+    var thumb = b.cover && b.cover[0] ? (b.cover[0].thumb || b.cover[0].img) : "";
+    var who = data.ownerEmail && data.ownerEmail !== data.ownerName ? data.ownerName + " (" + data.ownerEmail + ")" : data.ownerName;
+    v.innerHTML = '<nav class="crumb"><a href="#friends" data-go="friends">Friends</a><span>/</span><span>' + esc(data.ownerName) + "</span><span>/</span><b>" + esc(b.name) + "</b></nav>" +
+      '<div class="bhead"><div class="bh-l"><span class="bthumb" style="--bc:' + color + '">' + (thumb ? '<img src="' + esc(thumb) + '" alt="">' : "") + "</span>" +
+      '<div><h1 class="title">' + esc(b.name) + ' <span class="vb-ro-badge">Read-only</span></h1><p class="subl">Shared by ' + esc(who) + " · " +
+      b.cardCount + " card" + (b.cardCount === 1 ? "" : "s") + (showPrices ? " · " + VB.money(b.valueCents) : "") + " · " + b.pages.length + " page" + (b.pages.length === 1 ? "" : "s") +
+      (b.placeholderCount ? " · " + b.placeholderCount + " placeholder" + (b.placeholderCount === 1 ? "" : "s") : "") +
+      (b.goneCount ? " · " + b.goneCount + " no longer owned" : "") + "</p></div></div>" +
+      '<div class="bh-r"><button type="button" class="btn" data-go="friends">All friends\u2019 binders</button></div></div>' +
+      '<section class="bpages vb-friend-pages">' + VB.spreadHTML(pages, friendState.at, color, n) +
+      '<p class="caption-line">Read-only view of ' + esc(data.ownerName) + "\u2019s binder. Click any card for details.</p></section>";
+  }
+  function openFriendZoom(c, data) {
+    var VB = window.VB, art = c.species && c.species[0] && VB.DEX[c.species[0] - 1] ? VB.DEX[c.species[0] - 1].art : null;
+    var showPrices = !!(data.binder && data.binder.sharePrices && c.unitCents != null);
+    VB.setZoomImg(c.images, art);
+    var chips = [VB.gradeChip(c), showPrices ? VB.priceChips([c]) : ""].filter(Boolean).join("");
+    $("zoomInfo").innerHTML = "<h3>" + esc(c.name) + (c.variant ? ' <span class="var">· ' + esc(c.variant) + "</span>" : "") + "</h3>" +
+      "<div>" + esc(c.setName) + (c.number ? " · #" + esc(c.number) : "") + (c.rarity ? " · " + esc(c.rarity) : "") + "</div>" +
+      (chips ? '<div class="zchips">' + chips + "</div>" : "") +
+      "<dl>" + (showPrices ? "<dt>Price</dt><dd>" + (c.price ? VB.priceDetail([c]) : VB.money(c.unitCents)) + "</dd>" : "") +
+      "<dt>Copies</dt><dd>" + esc(c.qty) + (showPrices && c.qty > 1 && c.valueCents != null ? " (" + VB.money(c.valueCents) + " total)" : "") + "</dd>" +
+      "<dt>Owner</dt><dd>" + esc(data.ownerName) + " (read-only)</dd></dl>";
+    $("zoom").hidden = false;
   }
 
   // ---- Account tab ----

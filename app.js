@@ -244,10 +244,13 @@
   function renderBinder() {
     if (bstate.id !== "all" && !setsByKey[bstate.id]) bstate.id = "all";
     var s = curSet(), sum = s ? setSummary(s) : allSummary();
+    var ac = !s && window.VB_HOSTED && window.VB && window.VB.binders ? window.VB.binders.allCards() : null;
     $("binder").innerHTML = '<nav class="crumb"><a href="#binders" data-go="binders">Binders</a><span>/</span><b>' + esc(sum.name) + "</b></nav>" +
       '<div class="bhead"><div class="bh-l"><span class="bthumb" style="--bc:' + sum.color + '">' + (sum.cover ? '<img src="' + esc(sum.cover[0].thumb || sum.cover[0].img) + '" alt="">' : "") + "</span>" +
-      '<div><h1 class="title">' + esc(sum.name) + '</h1><p class="subl" id="bSub"></p></div></div>' +
-      '<div class="bh-r">' + searchPill("bFind", "Find in binder", bstate.q) +
+      '<div><h1 class="title">' + esc(sum.name) + (ac && ac.shared ? ' <span class="share-pill">Shared</span>' : "") + '</h1><p class="subl" id="bSub"></p></div></div>' +
+      '<div class="bh-r">' +
+      (ac ? '<span class="share-ctl"><label class="share-opt"><input type="checkbox" id="bShareAll"' + (ac.shared ? " checked" : "") + '> Share binder</label>' + (ac.shared ? '<label class="share-opt"><input type="checkbox" id="bShareAllPrices"' + (ac.sharePrices ? " checked" : "") + '> Share prices as well?</label>' : "") + "</span>" : "") +
+      searchPill("bFind", "Find in binder", bstate.q) +
       '<label class="selpill"><span>Sort</span><select id="bSort">' + SORTS.map(function (o) { return '<option value="' + o[0] + '"' + (bstate.sort === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>" +
       (s && s.completeList ? '<button type="button" class="darkpill' + (bstate.missing ? " on" : "") + '" id="bMissing" aria-pressed="' + bstate.missing + '"><span class="ck" aria-hidden="true">✓</span>Show missing</button>' : "") +
       '</div></div><div id="bBody"></div>';
@@ -308,7 +311,11 @@
     if ((a = ev.target.closest("#bMissing"))) { bstate.missing = !bstate.missing; a.classList.toggle("on", bstate.missing); a.setAttribute("aria-pressed", bstate.missing); bstate.at = 0; renderBinderBody(); }
   });
   bview.addEventListener("input", function (ev) { if (ev.target.id === "bFind") { bstate.q = ev.target.value.trim().toLowerCase(); bstate.at = 0; renderBinderBody(); } });
-  bview.addEventListener("change", function (ev) { if (ev.target.id === "bSort") { bstate.sort = ev.target.value; bstate.at = 0; renderBinderBody(); } });
+  bview.addEventListener("change", function (ev) {
+    if (ev.target.id === "bSort") { bstate.sort = ev.target.value; bstate.at = 0; renderBinderBody(); }
+    else if (ev.target.id === "bShareAll" && window.VB && window.VB.binders) { window.VB.binders.setAllCards({ shared: ev.target.checked, sharePrices: ev.target.checked ? window.VB.binders.allCards().sharePrices : false }); renderBinder(); }
+    else if (ev.target.id === "bShareAllPrices" && window.VB && window.VB.binders) { window.VB.binders.setAllCards({ sharePrices: ev.target.checked }); renderBinder(); }
+  });
   bindPager(bview, function () { return bstate.at; }, function (at) { bstate.at = at; renderBinderBody(); });
   $("zoom").addEventListener("click", function () { $("zoom").hidden = true; });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape") $("zoom").hidden = true; });
