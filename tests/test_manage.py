@@ -125,6 +125,15 @@ class CsvStore(Base):
 
 
 class Search(Base):
+    def test_card_by_id_is_shaped_like_a_search_result_with_its_printings(self):
+        out = self.svc.card("ts-3")
+        self.assertEqual((out["id"], out["name"], out["set"], out["number"]), ("ts-3", "Testchu", "Test Set", "3"))
+        self.assertEqual([p["label"] for p in out["printings"]], ["Normal", "Reverse Holo"])
+        for bad, status in (("nope-99", 404), ("../x", 404)):
+            with self.assertRaises(ServiceError) as cm:
+                self.svc.card(bad)
+            self.assertEqual(cm.exception.status, status)
+
     def test_results_carry_image_set_number_rarity_and_id(self):
         out = self.svc.search("Testmon", "Test Set")
         self.assertEqual(out["total"], 2)
@@ -710,6 +719,11 @@ class Server(Base):
         self.assertEqual(self.rows()[0]["quantity"], "4")
         self.assertEqual(self.call("DELETE", "/api/collection/entries/" + quote(key))[0], 200)
         self.assertEqual(self.rows(), [])
+
+    def test_card_by_id_is_served(self):
+        status, out = self.call("GET", "/api/catalog/card?id=ts-3")
+        self.assertEqual((status, out["id"], len(out["printings"])), (200, "ts-3", 2))
+        self.assertEqual(self.call("GET", "/api/catalog/card?id=nope-99")[0], 404)
 
     def test_set_images_are_served(self):
         self.svc.printed_numbers = {"tc-8": "33"}

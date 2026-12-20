@@ -12,6 +12,8 @@
   var VARIANTS = ["normal", "holofoil", "reverse-holofoil", "1st-edition-holofoil", "1st-edition-normal", "unlimited-holofoil", "unlimited"];
   var byId = {}; SETS.forEach(function (s) { byId[s.id] = s; });
   var FILTERS = [["all", "All"], ["owned", "Owned"], ["missing", "Missing"]];
+  var added = {};  // card id -> copies added this visit, until a reload brings the rebuilt page data
+  var PLUS = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5v11M2.5 8h11" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>';
   var ui = { set: null, filter: "all", q: "", open: false, loading: null, err: null, data: {} };
   try { ui.set = localStorage.getItem(SKEY); ui.filter = localStorage.getItem(SKEY + ".filter") || "all"; } catch (err) {}
   if (!FILTERS.some(function (f) { return f[0] === ui.filter; })) ui.filter = "all";
@@ -109,12 +111,14 @@
     var x = VB.numKey(a.n), y = VB.numKey(b.n);
     return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] - y[1] || String(a.n).localeCompare(String(b.n), undefined, { numeric: true });
   }
+  var canAdd = function () { return !!(VB.manage && VB.manage.up && VB.manage.up() && VB.manage.quickAdd); };
   function cardHTML(c, d, ownedIdx) {
-    var own = ownedIdx && ownedIdx.length;
+    var extra = added[c.id] || 0, own = ownedIdx && (ownedIdx.length || extra), add = canAdd();
     var img = imgHTML(c, d);
-    return '<div class="ccard' + (own ? " own" : "") + '"><div class="cimg">' + img + "</div>" +
+    var plus = add ? '<button type="button" class="cadd" data-quick="' + esc(c.id) + '" aria-label="' + (own ? "Add another copy of " : "Add ") + esc(c.name) + " #" + esc(c.n) + (own ? "" : " to your collection") + '" title="' + (own ? "Add another copy" : "Add to your collection") + '">' + PLUS + "</button>" : "";
+    return '<div class="ccard' + (own ? " own" : add ? " addable" : "") + '"><div class="cimg"' + (add && !own ? ' data-quick="' + esc(c.id) + '"' : "") + ">" + img + "</div>" + plus +
       '<div class="cn" title="' + esc(c.name) + '">' + esc(c.name) + '</div><div class="cs">#' + esc(c.n) + (d.official ? "/" + d.official : "") + (c.rarity ? " · " + esc(c.rarity) : "") + "</div>" +
-      (own ? '<div class="cp mine" title="Your value for all the copies you own, priced at each copy’s condition as in the binder">You own ' + ownedIdx.reduce(function (a, i) { return a + D.entries[i].qty; }, 0) + " - " + money(ownedIdx.reduce(function (a, i) { return a + D.entries[i].valueCents; }, 0)) + "</div>"
+      (own ? '<div class="cp mine" title="Your value for all the copies you own, priced at each copy’s condition as in the binder">You own ' + (ownedIdx.reduce(function (a, i) { return a + D.entries[i].qty; }, 0) + extra) + " - " + (ownedIdx.length ? money(ownedIdx.reduce(function (a, i) { return a + D.entries[i].valueCents; }, 0)) + (extra ? " + " : "") : "") + (extra ? "new, price pending" : "") + "</div>"
         : '<div class="cp' + (c.price ? "" : " none") + '" title="' + esc(priceTitle(c.price)) + '">' + priceTxt(c.price) + (c.price ? ' <span class="src">' + (c.price.cur === "USD" ? "TCGplayer mkt" : esc(c.price.src) + ", EUR") + "</span>" : "") + "</div>") +
       '<div class="cl">' + links(c, d.name) + "</div></div>";
   }
@@ -131,7 +135,7 @@
     if (shell) return;
     shell = true;
     $("completionView").innerHTML = '<section class="set"><div class="phead"><div><h1 class="title">Set completion</h1><p class="subl">Pick any set to see every card in it and which ones you own.</p></div></div>' +
-      '<div class="spick"><input id="setSearch" type="search" placeholder="Search ' + SETS.length + ' sets: name, id or series…" autocomplete="off" aria-label="Find a set"><div id="setOpts"></div></div><div id="cbody"></div></section>';
+      '<div class="spick"><input id="setSearch" type="search" placeholder="Search ' + SETS.length + ' sets: name, id or series…" autocomplete="off" aria-label="Find a set"><div id="setOpts"></div></div><div data-addbanner></div><div id="cbody"></div></section>';
   }
   function progress() {
     var m = document.querySelector("#cbody .cmeta"); if (m && ui.loading) m.textContent = "Loading prices from TCGdex: " + ui.loading.done + " / " + ui.loading.total + "…";
@@ -145,7 +149,10 @@
     else if (ui.err && !d) html += '<div class="vnote"><b>Couldn\'t load ' + esc(s.name) + " from TCGdex</b> (" + esc(ui.err) + "). Check your connection and pick the set again, or precompute it with <code>python3 scripts/build.py --sets " + esc(s.id) + "</code> and reload.</div>";
     else if (!d) html += '<div class="vnote">Loading ' + esc(s.name) + " from TCGdex…</div>";
     else {
-      var owned = OWNED[d.id] || {}, have = d.cards.filter(function (c) { return owned[c.id]; }), miss = d.cards.filter(function (c) { return !owned[c.id]; });
+      var owned = {}, base = OWNED[d.id] || {};
+      Object.keys(base).forEach(function (k) { owned[k] = base[k]; });
+      d.cards.forEach(function (c) { if (added[c.id] && !owned[c.id]) owned[c.id] = []; });
+      var have = d.cards.filter(function (c) { return owned[c.id]; }), miss = d.cards.filter(function (c) { return !owned[c.id]; });
       var all = d.cards.slice().sort(byNumber);
       var shown = ui.filter === "owned" ? all.filter(function (c) { return owned[c.id]; }) : ui.filter === "missing" ? all.filter(function (c) { return !owned[c.id]; }) : all;
       var pct = d.cards.length ? Math.round(1000 * have.length / d.cards.length) / 10 : 0;
@@ -170,6 +177,15 @@
         '<p class="vsub">Cards are listed in set-number order. Missing-card prices are TCGdex\'s market prices: the TCGplayer market price in USD (normal print first, otherwise the first variant listed), or the Cardmarket trend in EUR when there\'s no TCGplayer price. Cards with no price show —. Owned cards show how many you own and your PriceCharting value for all those copies. Owned cards are matched by TCGdex card id, so rows only matched in the Pokémon TCG API, or Japanese prints, aren\'t counted here.</p>';
     }
     $("cbody").innerHTML = html;
+    if (VB.manage && VB.manage.paint) VB.manage.paint();
+  }
+  function quick(id, opener) {
+    VB.manage.quickAdd(id, function (cid, r) {
+      var y = window.scrollY;
+      added[cid] = (added[cid] || 0) + (r.qty || 1);
+      render(); window.scrollTo(0, y);
+      var b = v.querySelector('.cadd[data-quick="' + cid + '"]'); if (b) b.focus({ preventScroll: true });
+    }, opener);
   }
   var v = $("completionView");
   v.addEventListener("error", function (ev) {
@@ -187,6 +203,8 @@
     if (ev.key === "Enter") { var first = v.querySelector(".opts .opt"); if (first) select(first.getAttribute("data-set")); }
   });
   v.addEventListener("click", function (ev) {
+    var q = ev.target.closest("[data-quick]");
+    if (q && !ev.target.closest("a") && canAdd()) { quick(q.getAttribute("data-quick"), q.matches("button") ? q : q.querySelector(".cadd")); return; }
     var o = ev.target.closest("[data-set]"); if (o) { select(o.getAttribute("data-set")); return; }
     var fb = ev.target.closest("[data-filter]");
     if (fb) {
@@ -199,5 +217,5 @@
   document.addEventListener("click", function (ev) { if (ui.open && !v.contains(ev.target)) { ui.open = false; renderPicker(); } });
   var started = false;
   VB.registerTab("completion", "completionView", function () { if (!started) { started = true; select(ui.set); } else render(); }, "set-completion");
-  VB.completion = { pickPrice: pickPrice, select: select, ui: ui };
+  VB.completion = { pickPrice: pickPrice, select: select, ui: ui, render: render };
 })();

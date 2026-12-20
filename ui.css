@@ -44,6 +44,7 @@ button{font-family:inherit}
 .tabs [data-tab=dex]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Crect x='4' y='4' width='6.5' height='6.5' rx='1.5'/%3E%3Crect x='13.5' y='4' width='6.5' height='6.5' rx='1.5'/%3E%3Crect x='4' y='13.5' width='6.5' height='6.5' rx='1.5'/%3E%3Crect x='13.5' y='13.5' width='6.5' height='6.5' rx='1.5'/%3E%3C/svg%3E")}
 .tabs [data-tab=value]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 17l6-6 4 4 8-8'/%3E%3Cpath d='M15 7h6v6'/%3E%3C/svg%3E")}
 .tabs [data-tab=completion]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M10 6h10M10 12h10M10 18h10'/%3E%3Cpath d='M3.5 6l1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17'/%3E%3C/svg%3E")}
+.tabs [data-tab=friends]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Ccircle cx='12' cy='7.5' r='3.5'/%3E%3Cpath d='M6 21c.8-4.2 3.3-6 6-6s5.2 1.8 6 6'/%3E%3Ccircle cx='4.5' cy='10' r='2.3'/%3E%3Cpath d='M1.5 19.5c.4-2.6 1.4-4 3-4'/%3E%3Ccircle cx='19.5' cy='10' r='2.3'/%3E%3Cpath d='M22.5 19.5c-.4-2.6-1.4-4-3-4'/%3E%3C/svg%3E")}
 .tabs [data-tab=account]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Ccircle cx='12' cy='8' r='4'/%3E%3Cpath d='M4 21c1-4.5 4.5-6.5 8-6.5s7 2 8 6.5'/%3E%3C/svg%3E")}
 .tabs [data-tab=admin]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M12 3l8 3v6c0 4.5-3.5 8-8 9-4.5-1-8-4.5-8-9V6z'/%3E%3C/svg%3E")}
 .side-foot{margin-top:auto;font-size:12px;line-height:1.6;color:var(--muted)}
@@ -348,7 +349,22 @@ button{font-family:inherit}
 .zoom-info h3{font:800 24px var(--display);letter-spacing:-.02em}
 .spick input{border-radius:999px;background:#fff;border:1px solid #E2E3E7;height:44px;padding:0 18px}
 .spick .opts{background:#fff;border-radius:14px;border-color:#E2E3E7;box-shadow:0 12px 30px rgba(22,24,29,.12)}
-.ccard{background:#fff;border-radius:12px;border-color:transparent}
+.ccard{background:#fff;border-radius:12px;border-color:transparent;position:relative}
+.ccard .cadd{position:absolute;top:14px;right:14px;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;line-height:1;cursor:pointer;box-shadow:0 2px 8px rgba(22,24,29,.35)}
+.ccard .cadd:hover{background:var(--accent-hi);transform:scale(1.08)}
+.ccard .cadd:focus-visible{outline:3px solid #fff;outline-offset:1px;box-shadow:0 0 0 5px var(--blue)}
+.ccard.own .cadd{width:22px;height:22px;top:12px;right:12px;background:#fff;color:var(--blue);box-shadow:0 1px 4px rgba(22,24,29,.35)}
+.ccard.own .cadd:hover{background:var(--blue);color:#fff}
+.ccard.addable .cimg,.ccard .cimg[data-quick]{cursor:pointer}
+.ccard .cadd svg{width:14px;height:14px;display:block}
+.ccard.own .cadd svg{width:11px;height:11px}
+@media(hover:none){.ccard .cadd{width:36px;height:36px}.ccard.own .cadd{width:30px;height:30px}.ccard .cadd svg{width:18px;height:18px}.ccard.own .cadd svg{width:15px;height:15px}}
+.qa-back{position:fixed;inset:0;z-index:40;background:rgba(22,24,29,.55);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:20px}
+.qa{position:relative;width:min(560px,100%);max-height:calc(100vh - 40px);overflow:auto;background:#fff;border-radius:20px;box-shadow:0 30px 80px rgba(0,0,0,.35);padding:8px}
+.qa .add-card{border:0;padding:12px}
+.qa .add-status{margin:16px}
+.qa-x{position:absolute;top:10px;right:12px;z-index:1;width:32px;height:32px;border:0;border-radius:50%;background:var(--well);color:var(--ink);font:400 22px/32px var(--font);cursor:pointer}
+.qa-x:hover{background:var(--field-on)}
 .chead,.vstats .stat{background:#fff;border-radius:16px}
 .stat{background:#fff;border:0;border-radius:16px}
 #completionView .set,.add{margin:0}

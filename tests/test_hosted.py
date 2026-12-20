@@ -310,6 +310,11 @@ class Api(unittest.TestCase):
         self.objects.put(keys.view("sub-user"), b"window.BINDER_DATA={};", "text/javascript")
         self.assertTrue(self.call("GET", "/api/collection/view")[1]["url"].startswith("memory://users/sub-user/binder-data.js"))
 
+    def test_a_card_by_id_needs_sign_in_and_comes_with_its_printings(self):
+        status, out = self.call("GET", "/api/catalog/card", query={"id": "ts-1"})
+        self.assertEqual((status, out["id"], out["name"]), (200, "ts-1", "Testmon"))
+        self.assertEqual(self.call("GET", "/api/catalog/card", query={"id": "nope-99"})[0], 404)
+
     def test_set_images_for_a_classic_set_need_sign_in_and_come_from_the_original_print(self):
         status, out = self.call("GET", "/api/catalog/set-images", query={"set": "tc"})
         self.assertEqual(status, 200)
@@ -1048,13 +1053,53 @@ class FriendsBinders(unittest.TestCase):
         self.table.put_binders("sub-nogrp", json.dumps({"binders": [{"id": "n1", "name": "NoGrp", "layout": 3, "shared": True, "pages": [[]]}]}), 1)
 
         st, bob_view = self.call("GET", "/api/friends/binders", sub="sub-bob", groups="[ADMIN]")
-        self.assertEqual((st, bob_view["binders"]), (200, []))
+        self.assertEqual(st, 200)
+        self.assertEqual([(b["name"], b["mine"]) for b in bob_view["binders"]], [("Bob Binder", True)])
 
         st, alice_view = self.call("GET", "/api/friends/binders", sub="sub-alice", groups="[USER]")
         self.assertEqual(st, 200)
         self.assertEqual(len(alice_view["binders"]), 1)
-        self.assertEqual((alice_view["binders"][0]["ownerName"], alice_view["binders"][0]["ownerEmail"]),
-                         ("bob@example.test", "bob@example.test"))
+        self.assertEqual((alice_view["binders"][0]["ownerName"], alice_view["binders"][0]["ownerEmail"], alice_view["binders"][0]["mine"]),
+                         ("bob@example.test", "bob@example.test", False))
+
+    def test_own_shared_binders_are_listed_and_previewable(self):
+        self.put_view("sub-alice", [self.sample_entry(cents=50000)])
+        self.put_view("sub-bob", [self.sample_entry(name="Blastoise", cents=20000)])
+        self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
+            {"id": "b1", "name": "Alice Shared", "layout": 3, "shared": True, "pages": [[{"k": "100|Raw|0"}]]},
+        ]}}, sub="sub-alice", groups="[USER]")
+        self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "m1", "binders": [
+            {"id": "m1", "name": "Bob Priced", "layout": 3, "shared": True, "sharePrices": True, "pages": [[{"k": "100|Raw|0"}]]},
+            {"id": "m2", "name": "Bob Private", "layout": 3, "shared": False, "pages": [[{"k": "100|Raw|0"}]]},
+            {"id": "m3", "name": "Bob NoPrices", "layout": 3, "shared": True, "pages": [[{"k": "100|Raw|0"}]]},
+        ], "allCards": {"shared": True, "sharePrices": False}}}, sub="sub-bob")
+
+        st, listed = self.call("GET", "/api/friends/binders", sub="sub-bob")
+        self.assertEqual(st, 200)
+        mine = {b["id"]: b for b in listed["binders"] if b["mine"]}
+        self.assertEqual(set(mine), {"__all__", "m1", "m3"})
+        self.assertEqual([b["id"] for b in listed["binders"] if not b["mine"]], ["b1"])
+        self.assertEqual((mine["m1"]["valueCents"], mine["m1"]["ownerName"]), (20000, "bob@example.test"))
+        self.assertNotIn("valueCents", mine["m3"])
+        self.assertNotIn("sub-bob", json.dumps(listed))
+
+        oid = mine["m1"]["ownerId"]
+        st, detail = self.call("GET", f"/api/friends/binders/{oid}/m1", sub="sub-bob")
+        self.assertEqual((st, detail["mine"], detail["binder"]["name"], detail["binder"]["valueCents"]), (200, True, "Bob Priced", 20000))
+        self.assertEqual(detail["binder"]["pages"][0][0]["card"]["unitCents"], 20000)
+
+        st, detail = self.call("GET", f"/api/friends/binders/{oid}/m3", sub="sub-bob")
+        self.assertEqual(st, 200)
+        self.assertNotIn("unitCents", detail["binder"]["pages"][0][0]["card"])
+        self.assertNotIn("costCents", json.dumps(detail))
+
+        st, detail = self.call("GET", f"/api/friends/binders/{oid}/__all__", sub="sub-bob")
+        self.assertEqual((st, detail["mine"], detail["binder"]["isAllCards"], detail["binder"]["cardCount"]), (200, True, True, 1))
+
+        st, _ = self.call("GET", f"/api/friends/binders/{oid}/m2", sub="sub-bob")
+        self.assertEqual(st, 404)
+        st, alice_detail = self.call("GET", f"/api/friends/binders/{oid}/m1", sub="sub-alice", groups="[USER]")
+        self.assertEqual((st, alice_detail["mine"]), (200, False))
 
     def test_friends_endpoints_are_strictly_read_only_and_own_writes_are_isolated(self):
         self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [

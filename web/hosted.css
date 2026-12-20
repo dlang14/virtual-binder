@@ -51,6 +51,10 @@ html.vb-locked body > :not(#vbAuth) { display: none !important; }
 .vb-ro-slot.filled { cursor: pointer; }
 .vb-ro-slot.empty { border-style: solid; opacity: .55; }
 .vb-friend-pages { max-width: 1080px; }
+#friendsView .sec-h { margin-top: 26px; }
+#friendsView .phead + .sec-h { margin-top: 0; }
+#friendsView .sec-h.sub { margin-top: 18px; }
+#friendsView .sec-h h3 { margin: 0; font: 650 16px/1.2 var(--display); letter-spacing: -.01em; }
 .zchips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
 
 /* ---- phones: safe areas, a scrolling tab bar, 44px touch targets, nothing wider than the screen ---- */
