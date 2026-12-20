@@ -11,6 +11,7 @@ from .rest import HttpError
 
 OWNER_ID = re.compile(r"^[a-f0-9]{16}$")
 BINDER_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+ALL_CARDS_ID = "__all__"
 PRICE_FIELDS = ("cond", "state", "printing", "unverified", "reason", "cents", "pcCents")
 
 
@@ -41,17 +42,31 @@ def _active_friends(viewer: auth.Principal, directory, table) -> List[dict]:
     return out
 
 
-def _shared_binders_of(table, sub: str) -> List[dict]:
+def _store_of(table, sub: str) -> Optional[dict]:
     raw = table.get_binders(sub)
     if not raw:
-        return []
+        return None
     try:
         store = json.loads(raw)
     except ValueError:
+        return None
+    return store if isinstance(store, dict) else None
+
+
+def _shared_binders_of(store: Optional[dict]) -> List[dict]:
+    if not store or not isinstance(store.get("binders"), list):
         return []
-    if not isinstance(store, dict) or not isinstance(store.get("binders"), list):
-        return []
-    return [b for b in store["binders"] if isinstance(b, dict) and b.get("shared") is True and b.get("id")]
+    return [b for b in store["binders"]
+            if isinstance(b, dict) and b.get("shared") is True and b.get("id") and str(b["id"]) != ALL_CARDS_ID]
+
+
+def _shared_all_cards(store: Optional[dict]) -> Optional[dict]:
+    if not store:
+        return None
+    ac = store.get("allCards")
+    if isinstance(ac, dict) and ac.get("shared") is True:
+        return {"shared": True, "sharePrices": ac.get("sharePrices") is True}
+    return None
 
 
 def _parse_view(blob) -> Optional[dict]:
@@ -68,25 +83,30 @@ def _parse_view(blob) -> Optional[dict]:
         return None
 
 
-def _index_view(view: Optional[dict]) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict], str]:
+def _index_view(view: Optional[dict]) -> Tuple[List[dict], Dict[str, dict], Dict[str, List[dict]], Dict[str, dict], Dict[str, int], str]:
+    entries: List[dict] = []
     by_key: Dict[str, dict] = {}
     by_pc: Dict[str, List[dict]] = {}
     sets_by_key: Dict[str, dict] = {}
+    set_order: Dict[str, int] = {}
     if not view:
-        return by_key, by_pc, sets_by_key, ""
-    for s in view.get("sets") or ():
+        return entries, by_key, by_pc, sets_by_key, set_order, ""
+    for i, s in enumerate(view.get("sets") or ()):
         if isinstance(s, dict) and s.get("key"):
-            sets_by_key[str(s["key"])] = s
+            sk = str(s["key"])
+            sets_by_key[sk] = s
+            set_order[sk] = i
     for e in view.get("entries") or ():
         if not isinstance(e, dict):
             continue
+        entries.append(e)
         k = e.get("key")
         if isinstance(k, str) and k:
             by_key[k] = e
         pc = e.get("pcId")
         if pc is not None:
             by_pc.setdefault(str(pc), []).append(e)
-    return by_key, by_pc, sets_by_key, str(view.get("generated") or "")
+    return entries, by_key, by_pc, sets_by_key, set_order, str(view.get("generated") or "")
 
 
 def _resolve_entry(key: str, by_key: Dict[str, dict], by_pc: Dict[str, List[dict]]) -> Optional[dict]:
@@ -108,11 +128,11 @@ def _public_price(price: Any) -> Optional[dict]:
     return {k: price[k] for k in PRICE_FIELDS if k in price}
 
 
-def _public_card(entry: dict, sets_by_key: Dict[str, dict]) -> dict:
+def _public_card(entry: dict, sets_by_key: Dict[str, dict], include_prices: bool) -> dict:
     console = str(entry.get("console") or "")
     s = sets_by_key.get(console) or {}
     match = entry.get("match") if isinstance(entry.get("match"), dict) else {}
-    return {
+    card = {
         "key": str(entry.get("key") or ""),
         "product": str(entry.get("product") or ""),
         "console": console,
@@ -124,13 +144,15 @@ def _public_card(entry: dict, sets_by_key: Dict[str, dict]) -> dict:
         "graded": bool(entry.get("graded")),
         "condition": str(entry.get("condition") or ""),
         "qty": int(entry.get("qty") or 1),
-        "unitCents": int(entry.get("unitCents") or 0),
-        "valueCents": int(entry.get("valueCents") or 0),
         "images": list(entry.get("images") or ()),
         "species": list(entry.get("species") or ()),
-        "price": _public_price(entry.get("price")),
         "rarity": str(match.get("rarity") or ""),
     }
+    if include_prices:
+        card["unitCents"] = int(entry.get("unitCents") or 0)
+        card["valueCents"] = int(entry.get("valueCents") or 0)
+        card["price"] = _public_price(entry.get("price"))
+    return card
 
 
 def _normalize_pages(binder: dict) -> Tuple[int, List[List[Optional[dict]]]]:
@@ -156,6 +178,7 @@ def _normalize_pages(binder: dict) -> Tuple[int, List[List[Optional[dict]]]]:
 
 def _summarize(binder: dict, by_key: Dict[str, dict], by_pc: Dict[str, List[dict]]) -> dict:
     layout, pages = _normalize_pages(binder)
+    share_prices = binder.get("sharePrices") is True
     cards, placeholders, value_cents = 0, 0, 0
     best_cover, best_cents = None, -1
     for pg in pages:
@@ -172,23 +195,27 @@ def _summarize(binder: dict, by_key: Dict[str, dict], by_pc: Dict[str, List[dict
             cents = int(entry.get("unitCents") or 0)
             value_cents += cents
             imgs = entry.get("images") or []
-            if imgs and cents > best_cents:
+            if imgs and (best_cover is None or (share_prices and cents > best_cents)):
                 best_cover, best_cents = imgs, cents
-    return {
+    out = {
         "id": str(binder["id"]),
         "name": str(binder.get("name") or "Untitled binder")[:80],
         "layout": layout,
         "pageCount": len(pages),
         "cardCount": cards,
         "placeholderCount": placeholders,
-        "valueCents": value_cents,
+        "sharePrices": share_prices,
         "cover": best_cover,
     }
+    if share_prices:
+        out["valueCents"] = value_cents
+    return out
 
 
 def _detail(binder: dict, by_key: Dict[str, dict], by_pc: Dict[str, List[dict]],
             sets_by_key: Dict[str, dict], generated: str) -> dict:
     layout, pages = _normalize_pages(binder)
+    share_prices = binder.get("sharePrices") is True
     resolved_pages: List[List[Optional[dict]]] = []
     cards, placeholders, gone, value_cents = 0, 0, 0, 0
     best_cover, best_cents = None, -1
@@ -211,11 +238,11 @@ def _detail(binder: dict, by_key: Dict[str, dict], by_pc: Dict[str, List[dict]],
             cents = int(entry.get("unitCents") or 0)
             value_cents += cents
             imgs = entry.get("images") or []
-            if imgs and cents > best_cents:
+            if imgs and (best_cover is None or (share_prices and cents > best_cents)):
                 best_cover, best_cents = imgs, cents
-            out_pg.append({"k": slot["k"], "card": _public_card(entry, sets_by_key)})
+            out_pg.append({"k": slot["k"], "card": _public_card(entry, sets_by_key, share_prices)})
         resolved_pages.append(out_pg)
-    return {
+    out = {
         "id": str(binder["id"]),
         "name": str(binder.get("name") or "Untitled binder")[:80],
         "layout": layout,
@@ -223,24 +250,100 @@ def _detail(binder: dict, by_key: Dict[str, dict], by_pc: Dict[str, List[dict]],
         "cardCount": cards,
         "placeholderCount": placeholders,
         "goneCount": gone,
-        "valueCents": value_cents,
+        "sharePrices": share_prices,
         "cover": best_cover,
         "generated": generated,
     }
+    if share_prices:
+        out["valueCents"] = value_cents
+    return out
+
+
+def _num_sort_key(num: Any) -> Tuple[int, str]:
+    s = str(num or "")
+    m = re.search(r"\d+", s)
+    return (int(m.group(0)) if m else 999999, s.lower())
+
+
+def _sorted_all_entries(entries: List[dict], set_order: Dict[str, int], share_prices: bool) -> List[dict]:
+    if share_prices:
+        return sorted(
+            entries,
+            key=lambda e: (-int(e.get("unitCents") or 0), set_order.get(str(e.get("console") or ""), 9999),
+                           _num_sort_key(e.get("number")), str(e.get("name") or "").lower()),
+        )
+    return sorted(
+        entries,
+        key=lambda e: (set_order.get(str(e.get("console") or ""), 9999),
+                       _num_sort_key(e.get("number")), str(e.get("name") or "").lower()),
+    )
+
+
+def _summarize_all_cards(entries: List[dict], set_order: Dict[str, int], share_prices: bool) -> dict:
+    ordered = _sorted_all_entries(entries, set_order, share_prices)
+    page_count = max(1, (len(ordered) + 15) // 16)
+    cover = next((e["images"] for e in ordered if e.get("images")), None)
+    out = {
+        "id": ALL_CARDS_ID,
+        "name": "All cards",
+        "isAllCards": True,
+        "layout": 4,
+        "pageCount": page_count,
+        "cardCount": len(ordered),
+        "placeholderCount": 0,
+        "sharePrices": share_prices,
+        "cover": cover,
+    }
+    if share_prices:
+        out["valueCents"] = sum(int(e.get("valueCents") or e.get("unitCents") or 0) for e in ordered)
+    return out
+
+
+def _detail_all_cards(entries: List[dict], sets_by_key: Dict[str, dict], set_order: Dict[str, int],
+                      generated: str, share_prices: bool) -> dict:
+    ordered = _sorted_all_entries(entries, set_order, share_prices)
+    pages: List[List[Optional[dict]]] = []
+    for i in range(0, max(len(ordered), 1), 16):
+        chunk = ordered[i:i + 16]
+        pg: List[Optional[dict]] = [{"k": str(e.get("key") or ""), "card": _public_card(e, sets_by_key, share_prices)} for e in chunk]
+        while len(pg) < 16:
+            pg.append(None)
+        pages.append(pg)
+    cover = next((e["images"] for e in ordered if e.get("images")), None)
+    out = {
+        "id": ALL_CARDS_ID,
+        "name": "All cards",
+        "isAllCards": True,
+        "layout": 4,
+        "pages": pages,
+        "cardCount": len(ordered),
+        "placeholderCount": 0,
+        "goneCount": 0,
+        "sharePrices": share_prices,
+        "cover": cover,
+        "generated": generated,
+    }
+    if share_prices:
+        out["valueCents"] = sum(int(e.get("valueCents") or e.get("unitCents") or 0) for e in ordered)
+    return out
 
 
 def list_shared_binders(viewer: auth.Principal, table, objects, directory) -> dict:
     items = []
     for u in _active_friends(viewer, directory, table):
         sub = str(u["sub"])
-        shared = _shared_binders_of(table, sub)
-        if not shared:
+        store = _store_of(table, sub)
+        shared = _shared_binders_of(store)
+        all_cards = _shared_all_cards(store)
+        if not shared and not all_cards:
             continue
-        by_key, by_pc, _, _ = _index_view(_parse_view(objects.get(keys.view(sub))))
+        entries, by_key, by_pc, _, set_order, _ = _index_view(_parse_view(objects.get(keys.view(sub))))
         owner = _owner_info(u)
+        if all_cards:
+            items.append({**owner, **_summarize_all_cards(entries, set_order, all_cards["sharePrices"])})
         for b in shared:
             items.append({**owner, **_summarize(b, by_key, by_pc)})
-    items.sort(key=lambda x: (x["ownerName"].lower(), x["ownerEmail"].lower(), x["name"].lower()))
+    items.sort(key=lambda x: (x["ownerName"].lower(), x["ownerEmail"].lower(), not x.get("isAllCards", False), x["name"].lower()))
     return {"binders": items}
 
 
@@ -251,8 +354,15 @@ def get_shared_binder(viewer: auth.Principal, oid: str, bid: str, table, objects
     if friend is None:
         raise HttpError(404, "shared binder not found")
     sub = str(friend["sub"])
-    binder = next((b for b in _shared_binders_of(table, sub) if str(b.get("id")) == bid), None)
+    store = _store_of(table, sub)
+    if bid == ALL_CARDS_ID:
+        all_cards = _shared_all_cards(store)
+        if all_cards is None:
+            raise HttpError(404, "shared binder not found")
+        entries, _, _, sets_by_key, set_order, generated = _index_view(_parse_view(objects.get(keys.view(sub))))
+        return {**_owner_info(friend), "binder": _detail_all_cards(entries, sets_by_key, set_order, generated, all_cards["sharePrices"])}
+    binder = next((b for b in _shared_binders_of(store) if str(b.get("id")) == bid), None)
     if binder is None:
         raise HttpError(404, "shared binder not found")
-    by_key, by_pc, sets_by_key, generated = _index_view(_parse_view(objects.get(keys.view(sub))))
+    _, by_key, by_pc, sets_by_key, _, generated = _index_view(_parse_view(objects.get(keys.view(sub))))
     return {**_owner_info(friend), "binder": _detail(binder, by_key, by_pc, sets_by_key, generated)}

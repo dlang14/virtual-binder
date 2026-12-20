@@ -36,7 +36,8 @@
 
   // ---- storage ----
   var store, storageOK = true;
-  function blank() { return { version: 1, active: null, binders: [] }; }
+  function blank() { return { version: 1, active: null, binders: [], allCards: { shared: false, sharePrices: false } }; }
+  function cleanAllCards(ac) { var sh = !!(ac && ac.shared); return { shared: sh, sharePrices: !!(sh && ac && ac.sharePrices) }; }
   function clean(b) {
     var n = b.layout === 4 ? 4 : 3, size = n * n;
     var pages = (Array.isArray(b.pages) ? b.pages : []).map(function (pg) {
@@ -48,7 +49,8 @@
       return out;
     });
     if (!pages.length) pages.push(emptyPage(n));
-    return { id: String(b.id || uid()), name: String(b.name || "Untitled binder").slice(0, 80), layout: n, pages: pages, shared: !!b.shared };
+    var sh = !!b.shared;
+    return { id: String(b.id || uid()), name: String(b.name || "Untitled binder").slice(0, 80), layout: n, pages: pages, shared: sh, sharePrices: !!(sh && b.sharePrices) };
   }
   function load() {
     var raw = null;
@@ -58,6 +60,7 @@
     if (!j) j = { binders: D.defaultBinders || [] };
     var s = blank();
     s.binders = (j.binders || []).map(clean);
+    s.allCards = cleanAllCards(j.allCards);
     s.active = s.binders.some(function (b) { return b.id === j.active; }) ? j.active : (s.binders[0] || {}).id || null;
     return s;
   }
@@ -246,7 +249,7 @@
       '<div><h1 class="title">' + esc(b.name) + (window.VB_HOSTED && b.shared ? ' <span class="share-pill">Shared</span>' : "") + '</h1><p class="subl">' + st.filled + " card" + (st.filled === 1 ? "" : "s") + " · " + money(st.val) + " · " + b.pages.length + " page" + (b.pages.length === 1 ? "" : "s") +
       (st.ph ? " · " + st.ph + " placeholder" + (st.ph === 1 ? "" : "s") : "") + (st.gone ? " · " + st.gone + " no longer owned" : "") + "</p></div></div>" +
       '<div class="bh-r"><span class="seg layout" role="group" aria-label="Page layout"><button data-layout="3" class="' + (n === 3 ? "on" : "") + '">3×3</button><button data-layout="4" class="' + (n === 4 ? "on" : "") + '">4×4</button></span>' +
-      (window.VB_HOSTED ? '<button class="btn' + (b.shared ? " share-on" : "") + '" data-act="share" aria-pressed="' + (b.shared ? "true" : "false") + '" title="' + (b.shared ? "Shared read-only in Friends\u2019 Binders — click to make private" : "Share this binder read-only in Friends\u2019 Binders") + '">' + (b.shared ? "Shared" : "Share") + "</button>" : "") +
+      (window.VB_HOSTED ? '<span class="share-ctl"><label class="share-opt"><input type="checkbox" data-share="binder"' + (b.shared ? " checked" : "") + "> Share binder</label>" + (b.shared ? '<label class="share-opt"><input type="checkbox" data-share="prices"' + (b.sharePrices ? " checked" : "") + "> Share prices as well?</label>" : "") + "</span>" : "") +
       '<button class="btn" data-act="addpage">Add page</button><button class="btn" data-act="compact" title="Move cards up to fill gaps">Close gaps</button>' +
       '<button class="btn" data-act="rename">Rename</button><button class="btn" data-act="delete">Delete</button>' +
       '<button class="btn" data-act="export">Export</button><button class="btn" data-act="import">Import</button>' + fileInput() + "</div></div>" + warn() +
@@ -325,6 +328,8 @@
   v.addEventListener("change", function (ev) {
     var t = ev.target, f = t.getAttribute("data-f"), fl = t.getAttribute("data-fill");
     if (t.id === "bindersFile") { importFile(t.files[0]); return; }
+    var sh = t.getAttribute("data-share");
+    if (sh) { var b = cur(); if (!b) return; if (sh === "binder") { b.shared = t.checked; if (!b.shared) b.sharePrices = false; } else if (sh === "prices") { b.sharePrices = !!(b.shared && t.checked); } commit(); return; }
     if (f === "set" || f === "type" || f === "sort") { ui[f] = t.value; renderTray(); return; }
     if (f === "hideUsed") { ui.hideUsed = t.checked; renderTray(); return; }
     if (fl) {
@@ -374,8 +379,6 @@
     var b = cur();
     if (name === "new") {
       var nb = createPrompt(); if (nb) { ui.sel = null; VB.go("mybinder", nb.id); }
-    } else if (name === "share") {
-      b.shared = !b.shared; commit();
     } else if (name === "rename") {
       var r = prompt("Rename binder:", b.name); if (!r || !r.trim()) return; b.name = r.trim().slice(0, 80); commit();
     } else if (name === "delete") {
@@ -437,6 +440,8 @@
     containing: function (key) { return store.binders.filter(function (b) { return keysIn(b)[key]; }).map(summary); },
     addCard: function (id, key) { var b = store.binders.filter(function (x) { return x.id === id; })[0]; if (!b) return false; addSlots(b, [{ k: key }]); save(); return true; },
     create: function () { var b = createPrompt(); if (b) VB.go("mybinder", b.id); },
-    fromPreset: function (id) { newFromPreset(PRESETS.filter(function (x) { return x.id === id; })[0]); VB.go("mybinder", store.active); }
+    fromPreset: function (id) { newFromPreset(PRESETS.filter(function (x) { return x.id === id; })[0]); VB.go("mybinder", store.active); },
+    allCards: function () { return Object.assign({}, cleanAllCards(store.allCards)); },
+    setAllCards: function (patch) { var curAc = cleanAllCards(store.allCards); var next = Object.assign(curAc, patch || {}); store.allCards = cleanAllCards(next); save(); return Object.assign({}, store.allCards); }
   };
 })();

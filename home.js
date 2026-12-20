@@ -69,7 +69,7 @@
       '<div class="sec-h"><h2>Your binders</h2></div><div class="covers">' + mine.map(function (b) { return coverHTML(b, b.shared && window.VB_HOSTED ? { text: "Shared", title: "Visible read-only in Friends\u2019 Binders" } : null); }).join("") + NEW + "</div>" +
       (presets.length ? '<p class="presets">Start from a preset: ' + presets.map(function (p) { return '<button type="button" class="chipbtn" data-preset="' + esc(p.id) + '">' + esc(p.name) + "</button>"; }).join("") + "</p>" : "") +
       '<div class="sec-h"><h2>Sets</h2><span class="muted">' + sets.length + " sets you own cards from, plus all of them together</span></div>" +
-      '<div class="covers">' + coverHTML(VB.allSummary()) + sets.map(function (b) { return coverHTML(b); }).join("") + "</div>" +
+      '<div class="covers">' + coverHTML(VB.allSummary(), window.VB_HOSTED && VB.binders && VB.binders.allCards().shared ? { text: "Shared", title: "Visible read-only in Friends\u2019 Binders" } : null) + sets.map(function (b) { return coverHTML(b); }).join("") + "</div>" +
       '<div class="sec-h"><h2>Pokédex</h2><span class="muted">' + VB.totalGot() + " of " + VB.DEX.length.toLocaleString("en-US") + " species</span></div>" +
       VB.regionTiles(true);
   }

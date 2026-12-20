@@ -856,10 +856,10 @@ class FriendsBinders(unittest.TestCase):
         raw = ("// Generated\nwindow.BINDER_DATA = " + json.dumps(payload) + ";\n").encode("utf-8")
         self.objects.put(keys.view(sub), raw, "application/javascript")
 
-    def sample_entry(self, key="100|Raw|0", pc_id="100", name="Charizard", cents=50000, img="https://img.test/zard.png"):
+    def sample_entry(self, key="100|Raw|0", pc_id="100", name="Charizard", cents=50000, img="https://img.test/zard.png", number="4"):
         return {
-            "key": key, "pcId": pc_id, "product": f"{name} #4", "console": "Pokemon Base Set",
-            "name": name, "variant": "Holo", "number": "4", "grade": "Raw", "graded": False,
+            "key": key, "pcId": pc_id, "product": f"{name} #{number}", "console": "Pokemon Base Set",
+            "name": name, "variant": "Holo", "number": number, "grade": "Raw", "graded": False,
             "condition": "Near Mint", "notes": "secret purchase note", "folder": "vault",
             "qty": 2, "unitCents": cents, "valueCents": cents * 2, "costCents": 12345,
             "dateEntered": "2026-01-01",
@@ -871,7 +871,6 @@ class FriendsBinders(unittest.TestCase):
 
     def test_default_private_and_toggle_share_on_off(self):
         self.put_view("sub-alice", [self.sample_entry()])
-        # Default (no shared flag), explicit false, and non-boolean truthy are all private
         st, _ = self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
             {"id": "b1", "name": "Private Default", "layout": 3, "pages": [[{"k": "100|Raw|0"}]]},
             {"id": "b2", "name": "Explicit False", "layout": 3, "shared": False, "pages": [[{"k": "100|Raw|0"}]]},
@@ -880,10 +879,9 @@ class FriendsBinders(unittest.TestCase):
         self.assertEqual(st, 200)
 
         st, body = self.call("GET", "/api/friends/binders", sub="sub-bob")
-        self.assertEqual(st, 200)
-        self.assertEqual(body["binders"], [])
+        self.assertEqual((st, body["binders"]), (200, []))
 
-        # Toggle b1 to shared=True
+        # Toggle b1 to shared=True (sharePrices defaults to False)
         st, _ = self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
             {"id": "b1", "name": "Shared Zards", "layout": 3, "shared": True, "pages": [[{"k": "100|Raw|0"}, {"dex": 133}, None]]},
             {"id": "b2", "name": "Still Private", "layout": 3, "shared": False, "pages": [[{"k": "100|Raw|0"}]]},
@@ -894,13 +892,11 @@ class FriendsBinders(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(len(body["binders"]), 1)
         b = body["binders"][0]
-        self.assertEqual(b["ownerName"], "Alice Trainer")
-        self.assertEqual(b["ownerEmail"], "alice@example.test")
-        self.assertEqual(b["name"], "Shared Zards")
-        self.assertEqual((b["cardCount"], b["placeholderCount"], b["valueCents"]), (1, 1, 50000))
+        self.assertEqual((b["ownerName"], b["ownerEmail"], b["name"]), ("Alice Trainer", "alice@example.test", "Shared Zards"))
+        self.assertEqual((b["cardCount"], b["placeholderCount"], b["sharePrices"]), (1, 1, False))
+        self.assertNotIn("valueCents", b)
         self.assertNotIn("sub-alice", json.dumps(body))
 
-        # Private binder b2 is 404 even when guessing id with Alice's ownerId
         st, _ = self.call("GET", f"/api/friends/binders/{b['ownerId']}/b2", sub="sub-bob")
         self.assertEqual(st, 404)
 
@@ -913,11 +909,45 @@ class FriendsBinders(unittest.TestCase):
         st, _ = self.call("GET", f"/api/friends/binders/{b['ownerId']}/b1", sub="sub-bob")
         self.assertEqual(st, 404)
 
+    def test_share_prices_false_strips_all_prices_and_true_includes_market_prices_only(self):
+        self.put_view("sub-alice", [self.sample_entry(cents=50000)])
+        self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
+            {"id": "b1", "name": "No Prices", "layout": 3, "shared": True, "sharePrices": False, "pages": [[{"k": "100|Raw|0"}]]},
+        ]}}, sub="sub-alice", groups="[USER]")
+
+        st, listed = self.call("GET", "/api/friends/binders", sub="sub-bob")
+        self.assertEqual(st, 200)
+        oid = listed["binders"][0]["ownerId"]
+        self.assertFalse(listed["binders"][0]["sharePrices"])
+        self.assertNotIn("valueCents", listed["binders"][0])
+
+        st, detail = self.call("GET", f"/api/friends/binders/{oid}/b1", sub="sub-bob")
+        self.assertEqual(st, 200)
+        self.assertFalse(detail["binder"]["sharePrices"])
+        self.assertNotIn("valueCents", detail["binder"])
+        card = detail["binder"]["pages"][0][0]["card"]
+        for forbidden in ("unitCents", "valueCents", "price", "costCents", "notes", "folder", "dateEntered"):
+            self.assertNotIn(forbidden, card)
+
+        # Opt in to sharePrices=True -> market prices included, private fields still stripped
+        self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
+            {"id": "b1", "name": "With Prices", "layout": 3, "shared": True, "sharePrices": True, "pages": [[{"k": "100|Raw|0"}]]},
+        ]}}, sub="sub-alice", groups="[USER]")
+
+        st, listed2 = self.call("GET", "/api/friends/binders", sub="sub-bob")
+        self.assertEqual((st, listed2["binders"][0]["sharePrices"], listed2["binders"][0]["valueCents"]), (200, True, 50000))
+        st, detail2 = self.call("GET", f"/api/friends/binders/{oid}/b1", sub="sub-bob")
+        self.assertEqual((st, detail2["binder"]["sharePrices"], detail2["binder"]["valueCents"]), (200, True, 50000))
+        card2 = detail2["binder"]["pages"][0][0]["card"]
+        self.assertEqual((card2["unitCents"], card2["valueCents"], card2["price"]["cents"]), (50000, 100000, 50000))
+        for private_field in ("costCents", "notes", "folder", "dateEntered"):
+            self.assertNotIn(private_field, card2)
+
     def test_live_updates_and_data_isolation(self):
         secret_card = self.sample_entry(key="999|Raw|0", pc_id="999", name="Secret Unshared Card", cents=99999)
         self.put_view("sub-alice", [self.sample_entry(cents=50000), secret_card])
         self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
-            {"id": "b1", "name": "Fire Binder", "layout": 3, "shared": True, "pages": [[{"k": "100|Raw|0"}, {"dex": 6}, None]]},
+            {"id": "b1", "name": "Fire Binder", "layout": 3, "shared": True, "sharePrices": True, "pages": [[{"k": "100|Raw|0"}, {"dex": 6}, None]]},
         ]}}, sub="sub-alice", groups="[USER]")
 
         _, listed = self.call("GET", "/api/friends/binders", sub="sub-bob")
@@ -937,7 +967,7 @@ class FriendsBinders(unittest.TestCase):
         # Owner updates binder name/layout AND card price in S3 -> friend sees live updates immediately
         self.put_view("sub-alice", [self.sample_entry(cents=75000), secret_card])
         self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
-            {"id": "b1", "name": "Updated Fire Binder", "layout": 4, "shared": True, "pages": [[{"k": "100|Raw|0"}]]},
+            {"id": "b1", "name": "Updated Fire Binder", "layout": 4, "shared": True, "sharePrices": True, "pages": [[{"k": "100|Raw|0"}]]},
         ]}}, sub="sub-alice", groups="[USER]")
 
         st, detail2 = self.call("GET", f"/api/friends/binders/{oid}/b1", sub="sub-bob")
@@ -946,12 +976,74 @@ class FriendsBinders(unittest.TestCase):
                          ("Updated Fire Binder", 4, 75000))
         self.assertEqual(len(detail2["binder"]["pages"][0]), 16)
 
+    def test_shareable_all_cards_default_binder(self):
+        c1 = self.sample_entry(key="100|Raw|0", pc_id="100", name="Charizard", cents=50000, number="4")
+        c2 = self.sample_entry(key="200|Raw|0", pc_id="200", name="Blastoise", cents=20000, number="2")
+        self.put_view("sub-alice", [c1, c2])
+        self.call("PUT", "/api/binders", {"store": {"version": 1, "active": None, "binders": []}}, sub="sub-alice", groups="[USER]")
+
+        # Private by default
+        st, listed = self.call("GET", "/api/friends/binders", sub="sub-bob")
+        self.assertEqual((st, listed["binders"]), (200, []))
+        from vb_hosted import friends as friends_mod
+        oid = friends_mod.owner_id("sub-alice")
+        st, _ = self.call("GET", f"/api/friends/binders/{oid}/__all__", sub="sub-bob")
+        self.assertEqual(st, 404)
+
+        # Share All Cards without prices
+        self.call("PUT", "/api/binders", {"store": {
+            "version": 1, "active": None, "binders": [],
+            "allCards": {"shared": True, "sharePrices": False},
+        }}, sub="sub-alice", groups="[USER]")
+
+        st, listed = self.call("GET", "/api/friends/binders", sub="sub-bob")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(listed["binders"]), 1)
+        b = listed["binders"][0]
+        self.assertEqual((b["id"], b["name"], b["cardCount"], b["sharePrices"], b["isAllCards"]),
+                         ("__all__", "All cards", 2, False, True))
+        self.assertNotIn("valueCents", b)
+
+        st, detail = self.call("GET", f"/api/friends/binders/{oid}/__all__", sub="sub-bob")
+        self.assertEqual(st, 200)
+        self.assertEqual((detail["binder"]["id"], detail["binder"]["layout"], detail["binder"]["cardCount"], detail["binder"]["sharePrices"]),
+                         ("__all__", 4, 2, False))
+        self.assertNotIn("valueCents", detail["binder"])
+        self.assertNotIn("unitCents", detail["binder"]["pages"][0][0]["card"])
+
+        # Share All Cards with prices + live collection update (3rd card added)
+        c3 = self.sample_entry(key="300|Raw|0", pc_id="300", name="Venusaur", cents=30000, number="15")
+        self.put_view("sub-alice", [c1, c2, c3])
+        self.call("PUT", "/api/binders", {"store": {
+            "version": 1, "active": None, "binders": [],
+            "allCards": {"shared": True, "sharePrices": True},
+        }}, sub="sub-alice", groups="[USER]")
+
+        st, detail2 = self.call("GET", f"/api/friends/binders/{oid}/__all__", sub="sub-bob")
+        self.assertEqual(st, 200)
+        self.assertEqual((detail2["binder"]["cardCount"], detail2["binder"]["sharePrices"], detail2["binder"]["valueCents"]),
+                         (3, True, 200000))   # qty=2 each: (50k + 20k + 30k) * 2
+        self.assertEqual(detail2["binder"]["pages"][0][0]["card"]["name"], "Charizard")
+        self.assertNotIn("costCents", json.dumps(detail2))
+        self.assertNotIn("secret purchase note", json.dumps(detail2))
+
+        # Non-GET on __all__ returns 405
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            st_m, _ = self.call(method, f"/api/friends/binders/{oid}/__all__", {"name": "Nope"}, sub="sub-bob")
+            self.assertEqual(st_m, 405, method)
+
+        # Unsharing All Cards hides it immediately
+        self.call("PUT", "/api/binders", {"store": {
+            "version": 1, "active": None, "binders": [],
+            "allCards": {"shared": False, "sharePrices": False},
+        }}, sub="sub-alice", groups="[USER]")
+        st, _ = self.call("GET", f"/api/friends/binders/{oid}/__all__", sub="sub-bob")
+        self.assertEqual(st, 404)
+
     def test_excludes_self_disabled_and_groupless_and_falls_back_to_email(self):
-        # Bob has no Cognito name -> ownerName falls back to email; Alice sees Bob, Bob does not see himself
         self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "bb", "binders": [
             {"id": "bb", "name": "Bob Binder", "layout": 3, "shared": True, "pages": [[]]},
         ]}}, sub="sub-bob", groups="[ADMIN]")
-        # Disabled and groupless users also have shared binders in DynamoDB
         self.table.put_binders("sub-off", json.dumps({"binders": [{"id": "o1", "name": "Off", "layout": 3, "shared": True, "pages": [[]]}]}), 1)
         self.table.put_binders("sub-nogrp", json.dumps({"binders": [{"id": "n1", "name": "NoGrp", "layout": 3, "shared": True, "pages": [[]]}]}), 1)
 
@@ -977,7 +1069,6 @@ class FriendsBinders(unittest.TestCase):
             self.assertEqual(st1, 405, method)
             self.assertEqual(st2, 405, method)
 
-        # Bob writing to /api/binders only affects Bob, never Alice
         self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
             {"id": "b1", "name": "Bob Own", "layout": 3, "shared": False, "pages": [[]]},
         ]}}, sub="sub-bob")

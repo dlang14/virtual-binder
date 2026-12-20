@@ -339,7 +339,7 @@
             g.binders.map(function (b) {
               var color = VB.colorFor(g.ownerId + ":" + b.id), thumb = b.cover && b.cover[0] ? (b.cover[0].thumb || b.cover[0].img) : "";
               var total = Math.max(1, (b.pageCount || 1) * b.layout * b.layout), pct = Math.round(100 * Math.min(1, (b.cardCount || 0) / total));
-              var line = b.cardCount + " card" + (b.cardCount === 1 ? "" : "s") + " · " + VB.money(b.valueCents || 0);
+              var line = b.cardCount + " card" + (b.cardCount === 1 ? "" : "s") + (b.sharePrices && b.valueCents != null ? " · " + VB.money(b.valueCents) : "");
               var target = "friends/" + g.ownerId + ":" + b.id;
               return '<a class="bcover" href="#' + esc(target) + '" data-go="' + esc(target) + '" style="--bc:' + color + '">' +
                 '<span class="cv3d"><span class="cv-spine"></span>' + (thumb ? '<span class="cv-card"><img loading="lazy" src="' + esc(thumb) + '" alt=""></span>' : '<span class="cv-blank">' + esc(b.name) + "</span>") +
@@ -371,7 +371,7 @@
         '<div class="bempty"><h2>Binder unavailable</h2><p>' + esc(msg) + '</p><p><button type="button" class="btn primary" data-go="friends">Back to Friends\u2019 Binders</button></p></div>';
     });
   }
-  function friendSlotHTML(slot, p, s) {
+  function friendSlotHTML(slot, p, s, showPrices) {
     var VB = window.VB;
     if (!slot) return '<div class="vslot empty bslot vb-ro-slot"></div>';
     if (slot.dex) {
@@ -386,20 +386,21 @@
     var c = slot.card, art = c.species && c.species[0] && VB.DEX[c.species[0] - 1] ? VB.DEX[c.species[0] - 1].art : null;
     return '<div class="vslot own bslot filled vb-ro-slot' + VB.pcCls(c.images) + '" data-fp="' + p + '" data-fs="' + s + '" title="' + esc(c.product + " · " + c.setName + " #" + c.number + " · click for details") + '">' +
       VB.imgTag(c.images, { alt: c.name, art: c.images && c.images.length ? art : null, fbHtml: VB.placeholder(c.name, c.console, c.number) }) +
-      '<span class="vprice">' + VB.money(c.unitCents) + "</span>" + (c.qty > 1 ? '<span class="vqty">×' + c.qty + "</span>" : "") + "</div>";
+      (showPrices && c.unitCents != null ? '<span class="vprice">' + VB.money(c.unitCents) + "</span>" : "") + (c.qty > 1 ? '<span class="vqty">×' + c.qty + "</span>" : "") + "</div>";
   }
   function renderFriendBinder() {
     var v = $("friendsView"), data = friendState.data;
     if (!v || !data) return;
     var VB = window.VB, b = data.binder, n = b.layout === 4 ? 4 : 3, color = VB.colorFor(data.ownerId + ":" + b.id);
     friendState.at = VB.clampAt(friendState.at, b.pages.length);
-    var pages = b.pages.map(function (pg, p) { return pg.map(function (slot, s) { return friendSlotHTML(slot, p, s); }); });
+    var showPrices = !!(b.sharePrices && b.valueCents != null);
+    var pages = b.pages.map(function (pg, p) { return pg.map(function (slot, s) { return friendSlotHTML(slot, p, s, showPrices); }); });
     var thumb = b.cover && b.cover[0] ? (b.cover[0].thumb || b.cover[0].img) : "";
     var who = data.ownerEmail && data.ownerEmail !== data.ownerName ? data.ownerName + " (" + data.ownerEmail + ")" : data.ownerName;
     v.innerHTML = '<nav class="crumb"><a href="#friends" data-go="friends">Friends</a><span>/</span><span>' + esc(data.ownerName) + "</span><span>/</span><b>" + esc(b.name) + "</b></nav>" +
       '<div class="bhead"><div class="bh-l"><span class="bthumb" style="--bc:' + color + '">' + (thumb ? '<img src="' + esc(thumb) + '" alt="">' : "") + "</span>" +
       '<div><h1 class="title">' + esc(b.name) + ' <span class="vb-ro-badge">Read-only</span></h1><p class="subl">Shared by ' + esc(who) + " · " +
-      b.cardCount + " card" + (b.cardCount === 1 ? "" : "s") + " · " + VB.money(b.valueCents || 0) + " · " + b.pages.length + " page" + (b.pages.length === 1 ? "" : "s") +
+      b.cardCount + " card" + (b.cardCount === 1 ? "" : "s") + (showPrices ? " · " + VB.money(b.valueCents) : "") + " · " + b.pages.length + " page" + (b.pages.length === 1 ? "" : "s") +
       (b.placeholderCount ? " · " + b.placeholderCount + " placeholder" + (b.placeholderCount === 1 ? "" : "s") : "") +
       (b.goneCount ? " · " + b.goneCount + " no longer owned" : "") + "</p></div></div>" +
       '<div class="bh-r"><button type="button" class="btn" data-go="friends">All friends\u2019 binders</button></div></div>' +
@@ -408,13 +409,14 @@
   }
   function openFriendZoom(c, data) {
     var VB = window.VB, art = c.species && c.species[0] && VB.DEX[c.species[0] - 1] ? VB.DEX[c.species[0] - 1].art : null;
+    var showPrices = !!(data.binder && data.binder.sharePrices && c.unitCents != null);
     VB.setZoomImg(c.images, art);
-    var chips = [VB.gradeChip(c), VB.priceChips([c])].filter(Boolean).join("");
+    var chips = [VB.gradeChip(c), showPrices ? VB.priceChips([c]) : ""].filter(Boolean).join("");
     $("zoomInfo").innerHTML = "<h3>" + esc(c.name) + (c.variant ? ' <span class="var">· ' + esc(c.variant) + "</span>" : "") + "</h3>" +
       "<div>" + esc(c.setName) + (c.number ? " · #" + esc(c.number) : "") + (c.rarity ? " · " + esc(c.rarity) : "") + "</div>" +
       (chips ? '<div class="zchips">' + chips + "</div>" : "") +
-      "<dl><dt>Price</dt><dd>" + (c.price ? VB.priceDetail([c]) : VB.money(c.unitCents)) + "</dd>" +
-      "<dt>Copies</dt><dd>" + esc(c.qty) + (c.qty > 1 ? " (" + VB.money(c.valueCents) + " total)" : "") + "</dd>" +
+      "<dl>" + (showPrices ? "<dt>Price</dt><dd>" + (c.price ? VB.priceDetail([c]) : VB.money(c.unitCents)) + "</dd>" : "") +
+      "<dt>Copies</dt><dd>" + esc(c.qty) + (showPrices && c.qty > 1 && c.valueCents != null ? " (" + VB.money(c.valueCents) + " total)" : "") + "</dd>" +
       "<dt>Owner</dt><dd>" + esc(data.ownerName) + " (read-only)</dd></dl>";
     $("zoom").hidden = false;
   }
