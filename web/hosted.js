@@ -312,44 +312,46 @@
     friendState.key = null; friendState.data = null; friendState.at = 0;
     loadFriendList();
   }
+  function friendCovers(list) {
+    var VB = window.VB;
+    return '<div class="covers">' + list.map(function (b) {
+      var color = VB.colorFor(b.ownerId + ":" + b.id), thumb = b.cover && b.cover[0] ? (b.cover[0].thumb || b.cover[0].img) : "";
+      var total = Math.max(1, (b.pageCount || 1) * b.layout * b.layout), pct = Math.round(100 * Math.min(1, (b.cardCount || 0) / total));
+      var line = b.cardCount + " card" + (b.cardCount === 1 ? "" : "s") + (b.sharePrices && b.valueCents != null ? " · " + VB.money(b.valueCents) : "");
+      var target = "friends/" + b.ownerId + ":" + b.id;
+      return '<a class="bcover" href="#' + esc(target) + '" data-go="' + esc(target) + '" style="--bc:' + color + '">' +
+        '<span class="cv3d"><span class="cv-spine"></span>' + (thumb ? '<span class="cv-card"><img loading="lazy" src="' + esc(thumb) + '" alt=""></span>' : '<span class="cv-blank">' + esc(b.name) + "</span>") +
+        '<span class="cv-tag" title="Read-only shared binder">Read-only</span></span>' +
+        '<span class="cv-name">' + esc(b.name) + '</span><span class="cv-line">' + esc(line) + '</span><span class="cv-bar"><i style="width:' + pct + '%"></i></span></a>';
+    }).join("") + "</div>";
+  }
   function loadFriendList() {
     var v = $("friendsView"), seq = ++friendState.req;
-    v.innerHTML = '<div class="phead"><div><h1 class="title">Friends\u2019 Binders</h1><p class="subl">Shared binders from other users (read-only).</p></div></div><p class="muted">Loading shared binders…</p>';
+    var head = '<div class="phead"><div><h1 class="title">Friends\u2019 Binders</h1><p class="subl">Shared binders, read-only and always live.</p></div></div>';
+    v.innerHTML = head + '<p class="muted">Loading shared binders…</p>';
     api("GET", "/api/friends/binders").then(function (out) {
       if (seq !== friendState.req) return;
       var list = (out && out.binders) || [];
-      if (!list.length) {
-        v.innerHTML = '<div class="phead"><div><h1 class="title">Friends\u2019 Binders</h1><p class="subl">Shared binders from other users (read-only).</p></div></div>' +
-          '<div class="bempty"><h2>No shared binders yet</h2><p>When another user marks one of their binders as <b>Shared</b>, it appears here automatically and stays up to date with their changes.</p>' +
-          '<p class="hint">Want to share one of yours? Open any binder under <a href="#binders" data-go="binders">Binders</a> and click <b>Share</b>.</p></div>';
-        return;
-      }
+      var mine = list.filter(function (b) { return b.mine; }), others = list.filter(function (b) { return !b.mine; });
       var groups = [], byOwner = {};
-      list.forEach(function (b) {
+      others.forEach(function (b) {
         var g = byOwner[b.ownerId];
-        if (!g) { g = byOwner[b.ownerId] = { ownerId: b.ownerId, ownerName: b.ownerName, ownerEmail: b.ownerEmail, binders: [] }; groups.push(g); }
+        if (!g) { g = byOwner[b.ownerId] = { ownerName: b.ownerName, ownerEmail: b.ownerEmail, binders: [] }; groups.push(g); }
         g.binders.push(b);
       });
-      var VB = window.VB;
-      v.innerHTML = '<div class="phead"><div><h1 class="title">Friends\u2019 Binders</h1><p class="subl">' + list.length + " shared binder" + (list.length === 1 ? "" : "s") +
-        " from " + groups.length + " friend" + (groups.length === 1 ? "" : "s") + " · read-only, always live.</p></div></div>" +
-        groups.map(function (g) {
-          var meta = (g.ownerEmail && g.ownerEmail !== g.ownerName ? g.ownerEmail + " · " : "") + g.binders.length + " shared binder" + (g.binders.length === 1 ? "" : "s");
-          return '<div class="sec-h"><h2>' + esc(g.ownerName) + '</h2><span class="muted">' + esc(meta) + '</span></div><div class="covers">' +
-            g.binders.map(function (b) {
-              var color = VB.colorFor(g.ownerId + ":" + b.id), thumb = b.cover && b.cover[0] ? (b.cover[0].thumb || b.cover[0].img) : "";
-              var total = Math.max(1, (b.pageCount || 1) * b.layout * b.layout), pct = Math.round(100 * Math.min(1, (b.cardCount || 0) / total));
-              var line = b.cardCount + " card" + (b.cardCount === 1 ? "" : "s") + (b.sharePrices && b.valueCents != null ? " · " + VB.money(b.valueCents) : "");
-              var target = "friends/" + g.ownerId + ":" + b.id;
-              return '<a class="bcover" href="#' + esc(target) + '" data-go="' + esc(target) + '" style="--bc:' + color + '">' +
-                '<span class="cv3d"><span class="cv-spine"></span>' + (thumb ? '<span class="cv-card"><img loading="lazy" src="' + esc(thumb) + '" alt=""></span>' : '<span class="cv-blank">' + esc(b.name) + "</span>") +
-                '<span class="cv-tag" title="Read-only shared binder">Read-only</span></span>' +
-                '<span class="cv-name">' + esc(b.name) + '</span><span class="cv-line">' + esc(line) + '</span><span class="cv-bar"><i style="width:' + pct + '%"></i></span></a>';
-            }).join("") + "</div>";
-        }).join("");
+      var n = function (k, w) { return k + " " + w + (k === 1 ? "" : "s"); };
+      v.innerHTML = head +
+        '<div class="sec-h"><h2>Your shared binders</h2>' + (mine.length ? '<span class="muted">' + n(mine.length, "shared binder") + "</span>" : "") + "</div>" +
+        (mine.length ? friendCovers(mine) :
+          '<p class="muted">You haven\u2019t shared any binders yet. Open a binder under <a href="#binders" data-go="binders">Binders</a> and click <b>Share</b>.</p>') +
+        '<div class="sec-h"><h2>Friends\u2019 shared binders</h2>' + (others.length ? '<span class="muted">' + n(others.length, "shared binder") + " from " + n(groups.length, "friend") + "</span>" : "") + "</div>" +
+        (others.length ? groups.map(function (g) {
+          var meta = (g.ownerEmail && g.ownerEmail !== g.ownerName ? g.ownerEmail + " · " : "") + n(g.binders.length, "shared binder");
+          return '<div class="sec-h sub"><h3>' + esc(g.ownerName) + '</h3><span class="muted">' + esc(meta) + "</span></div>" + friendCovers(g.binders);
+        }).join("") : '<p class="muted">No friends have shared any binders yet. When one does, it appears here and stays up to date.</p>');
     }).catch(function (e) {
       if (seq !== friendState.req) return;
-      v.innerHTML = '<div class="phead"><div><h1 class="title">Friends\u2019 Binders</h1></div></div><p class="vb-err" role="alert">Couldn\u2019t load friends\u2019 binders: ' + esc(e.message) + "</p>";
+      v.innerHTML = '<div class="phead"><div><h1 class="title">Friends\u2019 Binders</h1></div></div><p class="vb-err" role="alert">Couldn\u2019t load shared binders: ' + esc(e.message) + "</p>";
     });
   }
   function loadFriendBinder(oid, bid, key, silent) {
@@ -397,15 +399,15 @@
     var pages = b.pages.map(function (pg, p) { return pg.map(function (slot, s) { return friendSlotHTML(slot, p, s, showPrices); }); });
     var thumb = b.cover && b.cover[0] ? (b.cover[0].thumb || b.cover[0].img) : "";
     var who = data.ownerEmail && data.ownerEmail !== data.ownerName ? data.ownerName + " (" + data.ownerEmail + ")" : data.ownerName;
-    v.innerHTML = '<nav class="crumb"><a href="#friends" data-go="friends">Friends</a><span>/</span><span>' + esc(data.ownerName) + "</span><span>/</span><b>" + esc(b.name) + "</b></nav>" +
+    v.innerHTML = '<nav class="crumb"><a href="#friends" data-go="friends">Friends</a><span>/</span><span>' + (data.mine ? "Your shared binders" : esc(data.ownerName)) + "</span><span>/</span><b>" + esc(b.name) + "</b></nav>" +
       '<div class="bhead"><div class="bh-l"><span class="bthumb" style="--bc:' + color + '">' + (thumb ? '<img src="' + esc(thumb) + '" alt="">' : "") + "</span>" +
-      '<div><h1 class="title">' + esc(b.name) + ' <span class="vb-ro-badge">Read-only</span></h1><p class="subl">Shared by ' + esc(who) + " · " +
+      '<div><h1 class="title">' + esc(b.name) + ' <span class="vb-ro-badge">Read-only</span></h1><p class="subl">Shared by ' + (data.mine ? "you" : esc(who)) + " · " +
       b.cardCount + " card" + (b.cardCount === 1 ? "" : "s") + (showPrices ? " · " + VB.money(b.valueCents) : "") + " · " + b.pages.length + " page" + (b.pages.length === 1 ? "" : "s") +
       (b.placeholderCount ? " · " + b.placeholderCount + " placeholder" + (b.placeholderCount === 1 ? "" : "s") : "") +
       (b.goneCount ? " · " + b.goneCount + " no longer owned" : "") + "</p></div></div>" +
-      '<div class="bh-r"><button type="button" class="btn" data-go="friends">All friends\u2019 binders</button></div></div>' +
+      '<div class="bh-r"><button type="button" class="btn" data-go="friends">All shared binders</button></div></div>' +
       '<section class="bpages vb-friend-pages">' + VB.spreadHTML(pages, friendState.at, color, n) +
-      '<p class="caption-line">Read-only view of ' + esc(data.ownerName) + "\u2019s binder. Click any card for details.</p></section>";
+      '<p class="caption-line">Read-only view of ' + (data.mine ? "your" : esc(data.ownerName) + "\u2019s") + " binder. Click any card for details.</p></section>";
   }
   function openFriendZoom(c, data) {
     var VB = window.VB, art = c.species && c.species[0] && VB.DEX[c.species[0] - 1] ? VB.DEX[c.species[0] - 1].art : null;
@@ -417,7 +419,7 @@
       (chips ? '<div class="zchips">' + chips + "</div>" : "") +
       "<dl>" + (showPrices ? "<dt>Price</dt><dd>" + (c.price ? VB.priceDetail([c]) : VB.money(c.unitCents)) + "</dd>" : "") +
       "<dt>Copies</dt><dd>" + esc(c.qty) + (showPrices && c.qty > 1 && c.valueCents != null ? " (" + VB.money(c.valueCents) + " total)" : "") + "</dd>" +
-      "<dt>Owner</dt><dd>" + esc(data.ownerName) + " (read-only)</dd></dl>";
+      "<dt>Owner</dt><dd>" + (data.mine ? "You" : esc(data.ownerName)) + " (read-only)</dd></dl>";
     $("zoom").hidden = false;
   }
 

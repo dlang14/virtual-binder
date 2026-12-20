@@ -1,4 +1,4 @@
-"""Read-only shared binders from other users (live from each owner's DynamoDB binders and S3 view)."""
+"""Read-only shared binders: the caller's own plus other users' (live from each owner's DynamoDB binders and S3 view)."""
 from __future__ import annotations
 
 import hashlib
@@ -26,11 +26,11 @@ def _owner_info(user: dict) -> dict:
     return {"ownerId": owner_id(str(user["sub"])), "ownerName": name, "ownerEmail": email}
 
 
-def _active_friends(viewer: auth.Principal, directory, table) -> List[dict]:
+def _active_friends(viewer: auth.Principal, directory, table, include_self: bool = False) -> List[dict]:
     out = []
     for u in directory.list_users():
         sub = str(u.get("sub") or "")
-        if not sub or sub == viewer.sub:
+        if not sub or (sub == viewer.sub and not include_self):
             continue
         if not u.get("enabled", True):
             continue
@@ -330,7 +330,7 @@ def _detail_all_cards(entries: List[dict], sets_by_key: Dict[str, dict], set_ord
 
 def list_shared_binders(viewer: auth.Principal, table, objects, directory) -> dict:
     items = []
-    for u in _active_friends(viewer, directory, table):
+    for u in _active_friends(viewer, directory, table, include_self=True):
         sub = str(u["sub"])
         store = _store_of(table, sub)
         shared = _shared_binders_of(store)
@@ -338,7 +338,7 @@ def list_shared_binders(viewer: auth.Principal, table, objects, directory) -> di
         if not shared and not all_cards:
             continue
         entries, by_key, by_pc, _, set_order, _ = _index_view(_parse_view(objects.get(keys.view(sub))))
-        owner = _owner_info(u)
+        owner = {**_owner_info(u), "mine": sub == viewer.sub}
         if all_cards:
             items.append({**owner, **_summarize_all_cards(entries, set_order, all_cards["sharePrices"])})
         for b in shared:
@@ -350,19 +350,20 @@ def list_shared_binders(viewer: auth.Principal, table, objects, directory) -> di
 def get_shared_binder(viewer: auth.Principal, oid: str, bid: str, table, objects, directory) -> dict:
     if not OWNER_ID.match(oid) or not BINDER_ID.match(bid):
         raise HttpError(404, "shared binder not found")
-    friend = next((u for u in _active_friends(viewer, directory, table) if owner_id(str(u["sub"])) == oid), None)
+    friend = next((u for u in _active_friends(viewer, directory, table, include_self=True) if owner_id(str(u["sub"])) == oid), None)
     if friend is None:
         raise HttpError(404, "shared binder not found")
     sub = str(friend["sub"])
+    owner = {**_owner_info(friend), "mine": sub == viewer.sub}
     store = _store_of(table, sub)
     if bid == ALL_CARDS_ID:
         all_cards = _shared_all_cards(store)
         if all_cards is None:
             raise HttpError(404, "shared binder not found")
         entries, _, _, sets_by_key, set_order, generated = _index_view(_parse_view(objects.get(keys.view(sub))))
-        return {**_owner_info(friend), "binder": _detail_all_cards(entries, sets_by_key, set_order, generated, all_cards["sharePrices"])}
+        return {**owner, "binder": _detail_all_cards(entries, sets_by_key, set_order, generated, all_cards["sharePrices"])}
     binder = next((b for b in _shared_binders_of(store) if str(b.get("id")) == bid), None)
     if binder is None:
         raise HttpError(404, "shared binder not found")
     _, by_key, by_pc, sets_by_key, _, generated = _index_view(_parse_view(objects.get(keys.view(sub))))
-    return {**_owner_info(friend), "binder": _detail(binder, by_key, by_pc, sets_by_key, generated)}
+    return {**owner, "binder": _detail(binder, by_key, by_pc, sets_by_key, generated)}

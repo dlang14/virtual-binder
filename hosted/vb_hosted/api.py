@@ -13,8 +13,8 @@
     PATCH  /api/collection/entries/<row key>  {"condition"?, "qty"?}
     DELETE /api/collection/entries/<row key>
     GET    /api/binders  /  PUT /api/binders {"store"}   My Binders, saved per user
-    GET    /api/friends/binders                      Read-only list of other users' shared binders
-    GET    /api/friends/binders/<owner>/<id>         Read-only live view of one shared binder
+    GET    /api/friends/binders                      Read-only list of your own and other users' shared binders
+    GET    /api/friends/binders/<owner>/<id>         Read-only live view of one shared binder (yours or another user's)
     GET    /api/picks    /  PUT /api/picks {"picks"}     Pokédex picks ({dex number: entry key}), saved per user
     GET    /api/admin/users                          ADMIN only; each user's usage today vs. limits (UTC day)
     GET    /api/admin/justtcg                        ADMIN only; JustTCG quota (last reported) and requests per user
