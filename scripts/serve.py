@@ -9,6 +9,7 @@ never your CSV or cache. The routes are thin wrappers over manage.CollectionServ
 
     GET    /api/health
     GET    /api/catalog/search?q=&set=&number=&offset=
+    GET    /api/catalog/card?id=                     one card by TCGdex id, shaped like a search result
     POST   /api/collection/entries            {"cardId", "condition", "qty", "notes", "printing"}
     PATCH  /api/collection/entries/<row key>  {"condition"?, "qty"?}
     DELETE /api/collection/entries/<row key>
@@ -143,6 +144,8 @@ def make_handler(service, web_root=ROOT, rebuilder=None):
                 return rebuilder.status() if rebuilder else {"state": "idle"}
             if (method, url.path) == ("GET", "/api/catalog/search"):
                 return service.search(q.get("q", ""), q.get("set", ""), q.get("number", ""), offset=max(int(q.get("offset", 0) or 0), 0))
+            if (method, url.path) == ("GET", "/api/catalog/card"):
+                return service.card(q.get("id", ""))
             if (method, url.path) == ("GET", "/api/catalog/set-images"):
                 return service.set_images(q.get("set", ""))
             if (method, url.path) == ("POST", ENTRIES.rstrip("/")):

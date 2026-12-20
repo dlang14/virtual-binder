@@ -310,6 +310,11 @@ class Api(unittest.TestCase):
         self.objects.put(keys.view("sub-user"), b"window.BINDER_DATA={};", "text/javascript")
         self.assertTrue(self.call("GET", "/api/collection/view")[1]["url"].startswith("memory://users/sub-user/binder-data.js"))
 
+    def test_a_card_by_id_needs_sign_in_and_comes_with_its_printings(self):
+        status, out = self.call("GET", "/api/catalog/card", query={"id": "ts-1"})
+        self.assertEqual((status, out["id"], out["name"]), (200, "ts-1", "Testmon"))
+        self.assertEqual(self.call("GET", "/api/catalog/card", query={"id": "nope-99"})[0], 404)
+
     def test_set_images_for_a_classic_set_need_sign_in_and_come_from_the_original_print(self):
         status, out = self.call("GET", "/api/catalog/set-images", query={"set": "tc"})
         self.assertEqual(status, 200)

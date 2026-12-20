@@ -106,6 +106,13 @@ class CollectionService:
             raise ServiceError(502, f"{e}; try again in a moment") from None
         return {"total": total, "results": [self._with_fallback_image(c) for c in cards]}
 
+    def card(self, card_id: str) -> dict:
+        """One card in the shape search returns (printings included), for adding a card whose id is already known."""
+        detail = self.catalog.tcgdex_card(card_id) if CARD_ID.match(str(card_id)) else None
+        if not detail:
+            raise ServiceError(404, "that card was not found on TCGdex")
+        return self._with_fallback_image(self.catalog.card_from_detail(detail))
+
     def _with_fallback_image(self, c: CatalogCard) -> dict:
         """TCGdex has no picture for some cards: a Classic Collection reprint shows its own (or its original print's), and
         a card with a TCGplayer product id, such as a new promo, shows TCGplayer's product image."""

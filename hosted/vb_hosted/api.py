@@ -7,6 +7,7 @@
     POST   /api/collection/upload  {"filename", "csv"}   replace the collection with a PriceCharting export (USER: counts as a refresh)
     POST   /api/refresh                              re-price the collection (ADMIN only; everyone gets the nightly refresh)
     GET    /api/catalog/search?q=&set=&number=&offset=
+    GET    /api/catalog/card?id=                     one card by TCGdex id, shaped like a search result
     GET    /api/catalog/set-images?set=              original-print images for a set's cards that TCGdex has none for
     POST   /api/collection/entries {"cardId", "condition", "qty", "notes", "printing"}
     PATCH  /api/collection/entries/<row key>  {"condition"?, "qty"?}
@@ -110,6 +111,8 @@ class App:
                 raise HttpError(400, "offset must be a number") from None
             return self._service(os.path.join(tempfile.gettempdir(), "vb-none.csv"), os.devnull).search(
                 q.get("q", ""), q.get("set", ""), q.get("number", ""), offset=offset)
+        if (m, path) == ("GET", "/api/catalog/card"):
+            return self._service(os.path.join(tempfile.gettempdir(), "vb-none.csv"), os.devnull).card(req.query.get("id", ""))
         if (m, path) == ("GET", "/api/catalog/set-images"):
             return self._service(os.path.join(tempfile.gettempdir(), "vb-none.csv"), os.devnull).set_images(req.query.get("set", ""))
         if (m, path) == ("POST", ENTRIES.rstrip("/")):

@@ -25,16 +25,19 @@
         !done ? "Updating your pages failed (" + esc(build.message) + "); " + (window.VB_HOSTED ? "try again in a minute." : "run <code>python3 scripts/build.py</code> to see why.") :
         "Your pages are up to date." + (build.pending ? " " + build.pending + " card" + (build.pending > 1 ? "s show" : " shows") +
           " “price pending”: the price service's limit or an outage stopped the lookup, and the next add or rebuild retries it." : "")) +
-      (done ? ' <button type="button" class="link" id="reload">Reload to see it</button>' : "") + "</p>";
+      (done ? ' <button type="button" class="link" data-reload>Reload to see it</button>' : "") + "</p>";
   }
   function changed() {  // a change was saved: show the banner and follow the rebuild the server started
     changes++; build = null; clearTimeout(timer); track();
   }
+  function paint() {  // the banner also shows on Set completion, so it's found by attribute
+    Array.prototype.forEach.call(document.querySelectorAll("[data-addbanner]"), function (el) { el.innerHTML = banner(); });
+  }
   function track() {
-    if ($("addBanner")) $("addBanner").innerHTML = banner();
+    paint();
     api("GET", "/api/build/status").then(function (s) {
       build = s;
-      if ($("addBanner")) $("addBanner").innerHTML = banner();
+      paint();
       if (s.state === "running") timer = setTimeout(track, 1500);
     }).catch(function () { timer = setTimeout(track, 3000); });
   }
@@ -45,7 +48,7 @@
       (up ? '<form id="addForm" class="add-form"><label>Card name<input name="q" required minlength="2" placeholder="e.g. Pikachu" autocomplete="off"></label>' +
         '<label>Set (optional)<input name="set" placeholder="e.g. Base Set" autocomplete="off"></label>' +
         '<label>Number (optional)<input name="number" placeholder="e.g. 58" autocomplete="off"></label><button type="submit">Search</button></form>' +
-        '<div id="addBanner">' + banner() + '</div><div id="addStatus" class="add-status"></div><div id="addResults" class="add-grid"></div>'
+        '<div data-addbanner>' + banner() + '</div><div id="addStatus" class="add-status"></div><div id="addResults" class="add-grid"></div>'
         : '<div class="empty-msg"><p>Adding cards needs the local server. Run <code>python3 scripts/serve.py</code> and open <code>http://127.0.0.1:8123</code>.</p></div>') +
       "</section>";
     if (up) $("addForm").addEventListener("submit", function (ev) { ev.preventDefault(); search(0); });
@@ -79,25 +82,61 @@
   }
   function added(card, r) { changed(); card.querySelector(".add-msg").textContent = "Added ×" + r.qty + " " + r.condition + " · " + r.printing + "."; }
 
-  if (view) view.addEventListener("click", function (ev) {
-    if (ev.target.id === "reload") return location.reload();
-    var b = ev.target.closest("button[data-add]"); if (!b) return;
+  function submit(b, done) {
     var card = b.closest(".add-card"), f = function (n) { return card.querySelector('[data-f="' + n + '"]').value; }, msg = card.querySelector(".add-msg");
     b.disabled = true;
     api("POST", "/api/collection/entries", { cardId: card.getAttribute("data-id"), printing: f("printing"), condition: f("condition"), qty: parseInt(f("qty"), 10), notes: f("notes") })
-      .then(function (r) { added(card, r); })
+      .then(function (r) { added(card, r); if (done) done(card.getAttribute("data-id"), r); })
       .catch(function (e) { msg.textContent = e.message; })
       .then(function () { b.disabled = false; });
+  }
+  document.addEventListener("click", function (ev) { if (ev.target.closest("[data-reload]")) location.reload(); });
+  if (view) view.addEventListener("click", function (ev) {
+    var b = ev.target.closest("button[data-add]"); if (b) submit(b);
   });
+
+  // ---- quick add: the same printing / condition / quantity / notes form as Add cards, in a dialog, for a card whose id is known ----
+  var qa = null;
+  function closeQuick() {
+    if (!qa) return;
+    var o = qa.opener; qa.el.remove(); qa = null;
+    if (o && document.contains(o)) o.focus();
+  }
+  function quickAdd(cardId, onAdded, opener) {
+    closeQuick();
+    var el = document.createElement("div"); el.className = "qa-back";
+    el.innerHTML = '<div class="qa" role="dialog" aria-modal="true" aria-label="Add this card to your collection"><button type="button" class="qa-x" aria-label="Close">×</button>' +
+      '<div class="qa-body"><p class="add-status">Loading card…</p></div></div>';
+    document.body.appendChild(el); qa = { el: el, opener: opener };
+    var body = el.querySelector(".qa-body"); el.querySelector(".qa-x").focus();
+    el.addEventListener("click", function (ev) {
+      if (ev.target === el || ev.target.closest(".qa-x")) return closeQuick();
+      var b = ev.target.closest("button[data-add]");
+      if (b) submit(b, function (id, r) { closeQuick(); if (onAdded) onAdded(id, r); });
+    });
+    el.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") { ev.stopPropagation(); return closeQuick(); }
+      if (ev.key !== "Tab") return;
+      var t = Array.prototype.filter.call(el.querySelectorAll("button,select,input,a[href]"), function (x) { return !x.disabled; });
+      if (!t.length) return;
+      var first = t[0], last = t[t.length - 1];
+      if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+      else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+    });
+    api("GET", "/api/catalog/card?id=" + encodeURIComponent(cardId)).then(function (c) {
+      if (qa && qa.el === el) { body.innerHTML = resultHTML(c); var s = body.querySelector("select"); if (s) s.focus(); }
+    }).catch(function (e) { if (qa && qa.el === el) body.innerHTML = '<p class="add-status">' + esc(e.message) + "</p>"; });
+  }
 
   // ---- edit / remove, used by the card page (card.js) ----
   function patch(key, body) { return api("PATCH", "/api/collection/entries/" + encodeURIComponent(key), body).then(function (r) { changed(); return r; }); }
   function remove(key) { return api("DELETE", "/api/collection/entries/" + encodeURIComponent(key)).then(function (r) { changed(); return r; }); }
 
-  VB.manage = { up: function () { return up; }, save: patch, remove: remove };
+  VB.manage = { up: function () { return up; }, save: patch, remove: remove, quickAdd: quickAdd, banner: banner, paint: paint };
   VB.registerTab("add", "addView", show, "add");
   api("GET", "/api/health").then(function () { up = true; }).catch(function () {}).then(function () {
     if (!view.hidden) show();
     if (up && VB.cardRender && !$("cardView").hidden) VB.cardRender();  // the card page drew before we knew editing works
+    if (up && VB.completion && !$("completionView").hidden) VB.completion.render();  // same for the + buttons
   });
 })();

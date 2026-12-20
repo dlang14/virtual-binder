@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Set completion: a **+** button on every card (click an unowned card too) opens the Add cards form for it in a dialog; after saving, the card un-greys and the counts update at once. Needs the local server or the hosted site (`/api/catalog/card?id=`).
 - Value chart (and the card page's price chart): hover, tap or use the arrow keys to see a day's exact value, the change since the day before, and (on the Value tab) the card count.
 - Fix: the Value chart cut off the last date label at its right edge ("Dec 10" read as "Dec 1"); the last label now ends at its point.
 - Fix: new promos never matched because TCGdex set lists were cached for good. A set list or card that can still change is now asked for again after 3 days, and the cached copy is used when TCGdex doesn't answer (`scripts/freshness.py`). In one collection this matched 12 of 14 unmatched promos.
