@@ -350,13 +350,15 @@ button{font-family:inherit}
 .spick input{border-radius:999px;background:#fff;border:1px solid #E2E3E7;height:44px;padding:0 18px}
 .spick .opts{background:#fff;border-radius:14px;border-color:#E2E3E7;box-shadow:0 12px 30px rgba(22,24,29,.12)}
 .ccard{background:#fff;border-radius:12px;border-color:transparent;position:relative}
-.ccard .cadd{position:absolute;top:14px;right:14px;width:32px;height:32px;padding:0;border:0;border-radius:50%;background:var(--blue);color:#fff;font:600 22px/32px var(--font);text-align:center;cursor:pointer;box-shadow:0 2px 8px rgba(22,24,29,.35)}
+.ccard .cadd{position:absolute;top:14px;right:14px;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;line-height:1;cursor:pointer;box-shadow:0 2px 8px rgba(22,24,29,.35)}
 .ccard .cadd:hover{background:var(--accent-hi);transform:scale(1.08)}
 .ccard .cadd:focus-visible{outline:3px solid #fff;outline-offset:1px;box-shadow:0 0 0 5px var(--blue)}
-.ccard.own .cadd{width:26px;height:26px;font-size:18px;line-height:26px;top:12px;right:12px;background:#fff;color:var(--blue);box-shadow:0 1px 4px rgba(22,24,29,.35)}
+.ccard.own .cadd{width:22px;height:22px;top:12px;right:12px;background:#fff;color:var(--blue);box-shadow:0 1px 4px rgba(22,24,29,.35)}
 .ccard.own .cadd:hover{background:var(--blue);color:#fff}
 .ccard.addable .cimg,.ccard .cimg[data-quick]{cursor:pointer}
-@media(hover:none){.ccard .cadd{width:40px;height:40px;font-size:26px;line-height:40px}.ccard.own .cadd{width:34px;height:34px;font-size:22px;line-height:34px}}
+.ccard .cadd svg{width:14px;height:14px;display:block}
+.ccard.own .cadd svg{width:11px;height:11px}
+@media(hover:none){.ccard .cadd{width:36px;height:36px}.ccard.own .cadd{width:30px;height:30px}.ccard .cadd svg{width:18px;height:18px}.ccard.own .cadd svg{width:15px;height:15px}}
 .qa-back{position:fixed;inset:0;z-index:40;background:rgba(22,24,29,.55);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:20px}
 .qa{position:relative;width:min(560px,100%);max-height:calc(100vh - 40px);overflow:auto;background:#fff;border-radius:20px;box-shadow:0 30px 80px rgba(0,0,0,.35);padding:8px}
 .qa .add-card{border:0;padding:12px}
