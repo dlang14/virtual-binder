@@ -251,10 +251,11 @@ PriceCharting stays only as that labelled last resort: its price is for an ungra
 
 ```
 JUSTTCG_API_KEY=...
+JUSTTCG_BACKUP_API_KEY=...   # optional
 PKMNPRICES_API_KEY=...
 ```
 
-`.env.example` shows the format. Without `JUSTTCG_API_KEY` the build runs normally and every card keeps its labelled PriceCharting price. Keys are only ever sent in a request header, and never printed or saved.
+`.env.example` shows the format. Without `JUSTTCG_API_KEY` the build runs normally and every card keeps its labelled PriceCharting price. `JUSTTCG_BACKUP_API_KEY` is optional: once `JUSTTCG_API_KEY` is rejected (401/403) or out of daily or monthly requests, the build warns once and uses the backup for the rest of that run. Keys are only ever sent in a request header, and never printed or saved.
 
 **Limits and caching.**
 

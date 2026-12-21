@@ -111,7 +111,7 @@ def load_env_file(path: str) -> Dict[str, str]:
     return out
 
 
-def get_keys(env_path: str, names=("JUSTTCG_API_KEY", "PKMNPRICES_API_KEY")) -> Dict[str, str]:
+def get_keys(env_path: str, names=("JUSTTCG_API_KEY", "JUSTTCG_BACKUP_API_KEY", "PKMNPRICES_API_KEY")) -> Dict[str, str]:
     """API keys by variable name: real environment variables win over the .env file. Empty values are dropped.
     Callers should report which names are present, never the values."""
     file_vals = load_env_file(env_path)

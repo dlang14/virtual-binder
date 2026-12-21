@@ -10,7 +10,7 @@ The hosted site at `myvirtualbinder.com` gives each invited person their own bin
 | Cognito user pool, web client, `ADMIN` and `USER` groups | OpenTofu (`infra/modules/auth`) | Sign-in. Only an admin can create accounts; there's no sign-up or self-service password reset. |
 | DynamoDB table | OpenTofu (`infra/modules/data`) | Per-user profile, build status, daily counters, My Binders and Pokédex picks. |
 | S3 bucket (private, Block Public Access on) | OpenTofu (`infra/modules/storage`) | Each user's CSV, `binder-data.js` and price history, plus a shared lookup cache with no user data. |
-| Secrets Manager secrets | OpenTofu (`infra/modules/secrets`) | The JustTCG and PkmnPrices API keys. Created empty; you add the values. |
+| Secrets Manager secrets | OpenTofu (`infra/modules/secrets`) | The JustTCG (primary and optional backup) and PkmnPrices API keys. Created empty; you add the values. |
 | SSM parameters under `/virtual-binder/<stage>/` | OpenTofu | Every id SST needs. |
 | HTTP API (API Gateway) with a Cognito JWT authorizer, `ApiHandler` and `Builder` Lambdas | SST (`sst.config.ts`) | The API is `hosted/vb_hosted/api.py`; the builder runs `scripts/build.py` for one user at a time. |
 | `NightlyRefresh` Cron | SST (`sst.config.ts`) | Starts a full **Refresh prices** for every account at 08:00 UTC (3 AM ET). |
@@ -120,6 +120,9 @@ Without keys, cards show PriceCharting prices from each user's export, the same 
 ```bash
 read -rs KEY && aws secretsmanager put-secret-value --profile dlang-sandbox --region us-east-1 \
   --secret-id virtual-binder/prod/justtcg-api-key --secret-string "$KEY"; unset KEY
+# Optional backup JustTCG key (needs the tofu apply that creates the secret, then a redeploy):
+read -rs KEY && aws secretsmanager put-secret-value --profile dlang-sandbox --region us-east-1 \
+  --secret-id virtual-binder/prod/justtcg-backup-api-key --secret-string "$KEY"; unset KEY
 read -rs KEY && aws secretsmanager put-secret-value --profile dlang-sandbox --region us-east-1 \
   --secret-id virtual-binder/prod/pkmnprices-api-key --secret-string "$KEY"; unset KEY
 ```

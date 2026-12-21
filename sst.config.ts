@@ -36,6 +36,13 @@ export default $config({
     const prefix = `/virtual-binder/${stage}`;
     const param = async (name: string) =>
       (await aws.ssm.getParameter({ name: `${prefix}/${name}` })).value;
+    // Optional: "" until the backup secret's SSM parameter exists (after the next tofu apply).
+    const optionalParam = (name: string) =>
+      aws.ssm.getParameter({ name: `${prefix}/${name}` }).then(
+        (p) => p.value,
+        () => "",
+      );
+    const justtcgBackupSecretArn = await optionalParam("justtcg_backup_secret_arn");
     const [
       tableName,
       tableArn,
@@ -103,6 +110,7 @@ export default $config({
       environment: {
         ...shared,
         JUSTTCG_SECRET_ARN: justtcgSecretArn,
+        ...(justtcgBackupSecretArn ? { JUSTTCG_BACKUP_SECRET_ARN: justtcgBackupSecretArn } : {}),
         PKMNPRICES_SECRET_ARN: pkmnpricesSecretArn,
       },
       permissions: [
@@ -114,7 +122,7 @@ export default $config({
         },
         {
           actions: ["secretsmanager:GetSecretValue"],
-          resources: [justtcgSecretArn, pkmnpricesSecretArn],
+          resources: [justtcgSecretArn, pkmnpricesSecretArn, ...(justtcgBackupSecretArn ? [justtcgBackupSecretArn] : [])],
         },
         // Self-invoke to continue an upload's image fill. Its own ARN would be a cycle with its role;
         // SST names it <app>-<stage>-BuilderFunction-<random>.

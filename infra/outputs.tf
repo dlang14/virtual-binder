@@ -27,6 +27,10 @@ output "justtcg_secret_arn" {
   value = module.secrets.justtcg_arn
 }
 
+output "justtcg_backup_secret_arn" {
+  value = module.secrets.justtcg_backup_arn
+}
+
 output "pkmnprices_secret_arn" {
   value = module.secrets.pkmnprices_arn
 }

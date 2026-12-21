@@ -24,6 +24,7 @@ MAX_SEARCHES = 10          # searches a build may spend out of its request budge
 FREE_PER_MINUTE = 9        # the free plan allows 10 a minute; one spare, until the plan's own limit is known from _metadata
 RATE_TRIES = 3             # attempts at one request while the per-minute limit says 429
 WINDOW = 60.0
+PRIMARY_ENV, BACKUP_ENV = "JUSTTCG_API_KEY", "JUSTTCG_BACKUP_API_KEY"
 DAILY, MONTHLY = "DAILY_LIMIT_EXCEEDED", "REQUEST_LIMIT_EXCEEDED"   # 429 codes that won't clear within a minute
 SOURCE = "JustTCG (TCGplayer market)"
 
@@ -135,16 +136,24 @@ def _code(res: HttpResult) -> Optional[str]:
 
 
 class JustTcgClient:
-    """Sends at most `per_minute` requests a minute (the plan's own limit once the first answer reports it), waits out a
+    """Uses the primary key and, once it is rejected (401/403) or its daily or monthly quota is spent, the backup key for the rest
+    of the run. Sends at most `per_minute` requests a minute (the plan's own limit once the first answer reports it), waits out a
     per-minute 429 and tries again, and stops sending for good once the daily or monthly quota is spent."""
 
     def __init__(self, api_key: str, max_requests: int = 30, request: Callable[..., HttpResult] = request_json,
                  pace: float = 0.5, sleep: Callable[[float], None] = time.sleep, per_minute: int = FREE_PER_MINUTE,
                  clock: Callable[[], float] = time.monotonic, max_searches: int = MAX_SEARCHES,
-                 warn: Callable[[str], None] = warn_stderr):
-        self._key = api_key
+                 warn: Callable[[str], None] = warn_stderr, backup_api_key: Optional[str] = None):
+        self._keys: List[Tuple[str, str]] = []   # (env name, key): the primary first, the backup only when it differs
+        for name, key in ((PRIMARY_ENV, api_key), (BACKUP_ENV, backup_api_key)):
+            key = (key or "").strip()
+            if key and key not in [k for _, k in self._keys]:
+                self._keys.append((name, key))
+        self._keys = self._keys or [(PRIMARY_ENV, "")]
+        self._at = 0                     # index of the key in use; only moves forward
         self.max_requests = max_requests
         self._request, self._pace, self._sleep = request, pace, sleep
+        self._per_minute, self._clock = per_minute, clock
         self._limiter = RateLimiter(per_minute, WINDOW, clock, sleep)
         self.requests_made = 0           # every request sent, including ones answered 429
         self.cards_sent = 0              # (product, condition) pairs in those requests, once per batch
@@ -206,19 +215,41 @@ class JustTcgClient:
             self._limiter.limit = _headroom(rate)
 
     def _send(self, body: Optional[list], url: str = URL) -> HttpResult:
-        """POST body (or GET when it is None) with the key, the per-minute limiter and the 429 retry."""
+        """POST body (or GET when it is None) with the key in use, retrying once per spare key when that key is out or rejected."""
+        while True:
+            res = self._send_once(body, url)
+            if not self._can_fail_over(res):
+                break
+            self._fail_over(res)
+        if res.status in (401, 403) and not self._rejected:
+            self._rejected = res.status
+            self._warn(auth_warning("JustTCG", res.status, self._keys[self._at][0]))
+        return res
+
+    def _send_once(self, body: Optional[list], url: str) -> HttpResult:
+        """One request with the per-minute limiter and the 429 retry."""
         extra = {"body": body} if body is not None else {}
         for attempt in range(1, RATE_TRIES + 1):
             self._limiter.wait()
             self.requests_made += 1
-            res = self._request(url, headers={"x-api-key": self._key}, no_retry_429=(DAILY, MONTHLY, "RATE_LIMIT_EXCEEDED"), **extra)
+            res = self._request(url, headers={"x-api-key": self._keys[self._at][1]}, no_retry_429=(DAILY, MONTHLY, "RATE_LIMIT_EXCEEDED"), **extra)
             if res.status != 429 or _code(res) in (DAILY, MONTHLY) or attempt == RATE_TRIES:
                 break
             self._sleep(_retry_after(res) or WINDOW)   # the minute window: Retry-After if sent, else a whole minute
-        if res.status in (401, 403) and not self._rejected:
-            self._rejected = res.status
-            self._warn(auth_warning("JustTCG", res.status, "JUSTTCG_API_KEY"))
         return res
+
+    def _can_fail_over(self, res: HttpResult) -> bool:
+        out_of_quota = res.status == 429 and _code(res) in (DAILY, MONTHLY)
+        return (out_of_quota or res.status in (401, 403)) and self._at + 1 < len(self._keys)
+
+    def _fail_over(self, res: HttpResult) -> None:
+        why = {DAILY: "daily request limit reached", MONTHLY: "monthly request limit reached"}.get(_code(res), "") \
+            if res.status == 429 else f"key rejected (HTTP {res.status})"
+        old, new = self._keys[self._at][0], self._keys[self._at + 1][0]
+        self._warn(f"pricing warning: JustTCG {why} on {old}; using {new} for the rest of this run.")
+        self._at += 1
+        self._limiter = RateLimiter(self._per_minute, WINDOW, self._clock, self._sleep)   # limits are per key
+        self.quota, self._spent, self._rejected = {}, None, 0
 
     def _error(self, res: HttpResult) -> ProviderError:
         if res.status == 429:

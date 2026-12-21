@@ -238,11 +238,12 @@ class Builder:
     def _env(self) -> Dict[str, str]:
         if self._keys is None:
             self._keys = {}
-            for name, arn in (("JUSTTCG_API_KEY", self.s.justtcg_secret_arn), ("PKMNPRICES_API_KEY", self.s.pkmnprices_secret_arn)):
+            for name, arn in (("JUSTTCG_API_KEY", self.s.justtcg_secret_arn), ("JUSTTCG_BACKUP_API_KEY", self.s.justtcg_backup_secret_arn),
+                              ("PKMNPRICES_API_KEY", self.s.pkmnprices_secret_arn)):
                 value = self.secrets.get(arn)
                 if value:
                     self._keys[name] = value
-        env = {k: v for k, v in os.environ.items() if k not in ("JUSTTCG_API_KEY", "PKMNPRICES_API_KEY")}
+        env = {k: v for k, v in os.environ.items() if k not in ("JUSTTCG_API_KEY", "JUSTTCG_BACKUP_API_KEY", "PKMNPRICES_API_KEY")}
         env.update(self._keys)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         return env

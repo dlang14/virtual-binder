@@ -11,7 +11,7 @@ fallback, prices every English card at its own condition (see scripts/pricing/),
     binder-data.js       the same data as a JS global, so index.html works over file://
     data/history/<csv name>/<date>.json   a value snapshot (one per day) for the Value tab and per-card price history
 API responses are cached in data/cache/ (delete it to force a refresh).
-Matching needs no key. Prices need a free JustTCG key (JUSTTCG_API_KEY in the environment or in a gitignored .env);
+Matching needs no key. Prices need a free JustTCG key (JUSTTCG_API_KEY in the environment or in a gitignored .env; JUSTTCG_BACKUP_API_KEY is an optional fallback);
 without one every card keeps its PriceCharting price from the CSV, labelled as such. See README, "Pricing".
 """
 import argparse, concurrent.futures, csv, json, os, re, subprocess, sys, time, unicodedata, urllib.error, urllib.request, urllib.parse
@@ -819,15 +819,17 @@ def load_listed_prices(csv_path):
 def price_rows(entries, pools, args):
     """Run the pricing service over the matched rows. Returns the Coverage report (rows are updated in place)."""
     keys = {} if args.pricecharting_only else get_keys(os.path.join(ROOT, ".env"))
+    justtcg_keys = [n for n in ("JUSTTCG_API_KEY", "JUSTTCG_BACKUP_API_KEY") if n in keys]
     if args.pricecharting_only:
         print("pricing: --pricecharting-only, so no price API is called", file=sys.stderr)
     else:
         print("pricing: API keys present: " + (", ".join(sorted(keys)) or "none") + (
-            "" if "JUSTTCG_API_KEY" in keys else "  (no JUSTTCG_API_KEY: cards keep their labelled PriceCharting price)"), file=sys.stderr)
+            "" if justtcg_keys else "  (no JUSTTCG_API_KEY: cards keep their labelled PriceCharting price)"), file=sys.stderr)
     offline = args.price_cache_only
     fetch = lambda url, name: get_json(url, name, max_age=lambda d: catalog_max_age(name, d), stale_ok=True)
-    provider = None if offline or "JUSTTCG_API_KEY" not in keys else JustTcgClient(
-        keys["JUSTTCG_API_KEY"], args.max_justtcg_requests, max_searches=args.max_justtcg_searches)
+    provider = None if offline or not justtcg_keys else JustTcgClient(
+        keys.get("JUSTTCG_API_KEY", ""), args.max_justtcg_requests, max_searches=args.max_justtcg_searches,
+        backup_api_key=keys.get("JUSTTCG_BACKUP_API_KEY"))
     catalog = CardCatalog(fetch, None if offline else keys.get("PKMNPRICES_API_KEY"),
                           TtlCache(os.path.join(CACHE, "pricing_search.json"), 7 * 86400), max_pkmn_requests=args.max_pkmnprices_requests,
                           justtcg=provider)
