@@ -203,6 +203,19 @@ class App:
         store = body.get("store")
         if not isinstance(store, dict) or not isinstance(store.get("binders", []), list):
             raise HttpError(400, "expected {\"store\": {\"binders\": [...]}}")
+        if "wishlist" in store and store["wishlist"] is not None:
+            wl = store["wishlist"]
+            if not isinstance(wl, dict) or (wl.get("items") is not None and not isinstance(wl.get("items"), list)):
+                raise HttpError(400, "expected wishlist to be {shared, sharePrices, items: [...]}")
+            if len(wl.get("items") or ()) > friends.MAX_WISHLIST_ITEMS:
+                raise HttpError(400, f"wishlist is limited to {friends.MAX_WISHLIST_ITEMS} cards")
+            shared = wl.get("shared") is True
+            store = dict(store)
+            store["wishlist"] = {
+                "shared": shared,
+                "sharePrices": bool(shared and wl.get("sharePrices") is True),
+                "items": friends.clean_wishlist_items(wl.get("items") or []),
+            }
         self.table.put_binders(p.sub, json.dumps(store, separators=(",", ":")), int(self.clock()))
         return {"saved": True}
 

@@ -6,7 +6,7 @@
   var VB = window.VB; if (!VB) return; // no binder-data.js yet
   var $ = VB.$, esc = VB.esc;
   var CONDS = [["NM", "Near Mint"], ["LP", "Lightly Played"], ["MP", "Moderately Played"], ["HP", "Heavily Played"], ["DMG", "Damaged"]];
-  var view = $("addView"), up = false, drawn = null, changes = 0, shown = [], build = null, timer = null;
+  var view = $("addView"), up = false, drawn = null, changes = 0, shown = [], build = null, timer = null, dest = "collection", pendingQ = "";
 
   function api(method, path, body) {
     return fetch(path, { method: method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined })
@@ -41,10 +41,37 @@
       if (s.state === "running") timer = setTimeout(track, 1500);
     }).catch(function () { timer = setTimeout(track, 3000); });
   }
-  function show() { if (drawn !== up) shell(); }  // keep the search results when you come back to the tab
+  function destSubl() {
+    return dest === "wishlist"
+      ? "Search the card database and add cards straight to your Wishlist (assumes NM, no collection rebuild)."
+      : "Search the card database, pick the printing, condition and quantity, and add it to your collection.";
+  }
+  function syncDestUI() {
+    var sub = $("addSubl"); if (sub) sub.textContent = destSubl();
+    Array.prototype.forEach.call(view.querySelectorAll("[data-dest]"), function (b) {
+      var on = b.getAttribute("data-dest") === dest;
+      b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
+    });
+    var res = $("addResults");
+    if (res && shown.length) res.innerHTML = shown.map(function (c) { return resultHTML(c, dest === "wishlist"); }).join("");
+  }
+  function show() {
+    if (drawn !== up) shell();
+    else syncDestUI();
+    if (pendingQ && up && $("addForm")) {
+      var q = pendingQ; pendingQ = "";
+      $("addForm").elements.q.value = q;
+      $("addForm").elements.set.value = "";
+      $("addForm").elements.number.value = "";
+      search(0);
+    }
+  }
   function shell() {
     drawn = up;
-    view.innerHTML = '<section class="add"><h1 class="title">Add cards</h1><p class="subl">Search the card database, pick the printing, condition and quantity, and add it to your collection.</p>' +
+    view.innerHTML = '<section class="add"><div class="add-head"><div><h1 class="title">Add cards</h1><p class="subl" id="addSubl">' + esc(destSubl()) + '</p></div>' +
+      '<span class="seg add-dest" role="group" aria-label="Add destination">' +
+      '<button type="button" data-dest="collection" class="' + (dest === "collection" ? "on" : "") + '" aria-pressed="' + (dest === "collection") + '">Collection</button>' +
+      '<button type="button" data-dest="wishlist" class="' + (dest === "wishlist" ? "on" : "") + '" aria-pressed="' + (dest === "wishlist") + '">Wishlist</button></span></div>' +
       (up ? '<form id="addForm" class="add-form"><label>Card name<input name="q" required minlength="2" placeholder="e.g. Pikachu" autocomplete="off"></label>' +
         '<label>Set (optional)<input name="set" placeholder="e.g. Base Set" autocomplete="off"></label>' +
         '<label>Number (optional)<input name="number" placeholder="e.g. 58" autocomplete="off"></label><button type="submit">Search</button></form>' +
@@ -61,24 +88,30 @@
     $("addStatus").textContent = "Searching…";
     api("GET", "/api/catalog/search?" + qs + "&offset=" + offset).then(function (out) {
       shown = shown.concat(out.results);
-      $("addResults").insertAdjacentHTML("beforeend", out.results.map(resultHTML).join(""));
+      $("addResults").insertAdjacentHTML("beforeend", out.results.map(function (c) { return resultHTML(c, dest === "wishlist"); }).join(""));
       $("addStatus").innerHTML = !out.total ? "No matches for " + esc(scope) + "." : "Showing " + shown.length + " of " + out.total + " for " + esc(scope) +
         (shown.length < out.total ? ' · add a set or number to narrow it, or <button type="button" class="link" id="more">show more</button>' : "");
       if ($("more")) $("more").addEventListener("click", function () { search(shown.length); });
     }).catch(function (e) { $("addStatus").textContent = e.message; });
   }
-  function resultHTML(c) {
+  function resultHTML(c, isWish) {
+    var onWish = isWish && VB.wishlist && VB.wishlist.has(c.id);
+    var ctl = isWish
+      ? '<div class="add-ctl"><select aria-label="Printing" data-f="printing"><option value="">Any printing</option>' + c.printings.map(function (p) {
+          return '<option value="' + esc(p.label) + '">' + esc(p.label) + "</option>"; }).join("") + '</select>' +
+        '<button type="button" data-wish-add class="' + (onWish ? "wish-on" : "") + '">' + (onWish ? "On wishlist ✓" : "Add to wishlist") + "</button></div>"
+      : '<div class="add-ctl"><select aria-label="Printing" data-f="printing">' + c.printings.map(function (p) {
+          return '<option value="' + esc(p.key) + '">' + esc(p.label) + "</option>"; }).join("") + '</select>' +
+        '<select aria-label="Condition" data-f="condition">' + condOptions("NM") + '</select><input type="number" aria-label="Quantity" data-f="qty" min="1" max="999" value="1">' +
+        '<input type="text" aria-label="Notes" data-f="notes" placeholder="Notes (optional)" maxlength="200"><button type="button" data-add>Add</button></div>';
     return '<div class="add-card" data-id="' + esc(c.id) + '">' +
       // data-srcs lets the page's image error handler (app.js) swap a picture that fails to load for "No image"
       (c.image ? '<img loading="lazy" src="' + esc(c.image) + '" alt="' + esc(c.name) + '" data-srcs="' + esc(JSON.stringify([{ u: c.image, s: "db" }])) +
         '" data-i="0" data-fb-html="No image">' : '<div class="noimg">No image</div>') +
       "<div><h3>" + esc(c.name) + "</h3><div class=\"meta\">" + esc(c.set) + " · #" + esc(c.number) + (c.rarity ? " · " + esc(c.rarity) : "") + "</div>" +
-      '<div class="meta">' + (c.tcgplayerId ? "TCGplayer ID " + esc(c.tcgplayerId) : "No TCGplayer ID in TCGdex yet; the build will look for one") + "</div>" +
-      '<div class="add-ctl"><select aria-label="Printing" data-f="printing">' + c.printings.map(function (p) {
-        return '<option value="' + esc(p.key) + '">' + esc(p.label) + "</option>"; }).join("") + '</select>' +
-      '<select aria-label="Condition" data-f="condition">' + condOptions("NM") + '</select><input type="number" aria-label="Quantity" data-f="qty" min="1" max="999" value="1">' +
-      '<input type="text" aria-label="Notes" data-f="notes" placeholder="Notes (optional)" maxlength="200"><button type="button" data-add>Add</button></div>' +
-      '<div class="add-msg" role="status"></div></div></div>';
+      (isWish ? '<div class="meta">Assumes Near Mint (NM) · priced via TCGdex</div>'
+        : '<div class="meta">' + (c.tcgplayerId ? "TCGplayer ID " + esc(c.tcgplayerId) : "No TCGplayer ID in TCGdex yet; the build will look for one") + "</div>") +
+      ctl + '<div class="add-msg" role="status"></div></div></div>';
   }
   function added(card, r) { changed(); card.querySelector(".add-msg").textContent = "Added ×" + r.qty + " " + r.condition + " · " + r.printing + "."; }
 
@@ -92,6 +125,22 @@
   }
   document.addEventListener("click", function (ev) { if (ev.target.closest("[data-reload]")) location.reload(); });
   if (view) view.addEventListener("click", function (ev) {
+    var d = ev.target.closest("[data-dest]");
+    if (d) { dest = d.getAttribute("data-dest") === "wishlist" ? "wishlist" : "collection"; syncDestUI(); return; }
+    var wb = ev.target.closest("button[data-wish-add]");
+    if (wb && VB.wishlist) {
+      var card = wb.closest(".add-card"), id = card.getAttribute("data-id");
+      var c = shown.filter(function (x) { return x.id === id; })[0];
+      if (!c) return;
+      var pr = (card.querySelector('[data-f="printing"]') || {}).value || "";
+      var addedNew = VB.wishlist.add({
+        id: c.id, name: c.name, setId: c.setId || "", setName: c.set || "",
+        number: c.number || "", image: c.image || "", printing: pr, tcgplayerId: c.tcgplayerId || ""
+      });
+      wb.textContent = "On wishlist ✓"; wb.classList.add("wish-on");
+      card.querySelector(".add-msg").textContent = addedNew ? "Added to your Wishlist." : "Already on your Wishlist.";
+      return;
+    }
     var b = ev.target.closest("button[data-add]"); if (b) submit(b);
   });
 
@@ -132,7 +181,12 @@
   function patch(key, body) { return api("PATCH", "/api/collection/entries/" + encodeURIComponent(key), body).then(function (r) { changed(); return r; }); }
   function remove(key) { return api("DELETE", "/api/collection/entries/" + encodeURIComponent(key)).then(function (r) { changed(); return r; }); }
 
-  VB.manage = { up: function () { return up; }, save: patch, remove: remove, quickAdd: quickAdd, banner: banner, paint: paint };
+  function openAdd(targetDest, prefill) {
+    dest = targetDest === "wishlist" ? "wishlist" : "collection";
+    pendingQ = prefill ? String(prefill).trim() : "";
+    VB.go("add");
+  }
+  VB.manage = { up: function () { return up; }, save: patch, remove: remove, quickAdd: quickAdd, openAdd: openAdd, banner: banner, paint: paint };
   VB.registerTab("add", "addView", show, "add");
   api("GET", "/api/health").then(function () { up = true; }).catch(function () {}).then(function () {
     if (!view.hidden) show();

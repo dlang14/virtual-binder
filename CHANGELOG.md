@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Wishlist: built-in, shareable Wishlist binder (separate from owned cards, assumes NM, zero JustTCG requests) with TCGdex market prices (EUR converted to USD via Frankfurter), TCGplayer buy links, and add-to-wishlist controls in Add cards, Set completion, gray unowned slots, and Friends' shared binders.
 - Base Set: **Shadowless Holo** and **Shadowless Normal** printings in Add cards, priced in USD from JustTCG's `Base Set (Shadowless)` product (Unlimited printing); a shadowless or 1st Edition row with no saved id now finds that product, and the price check accepts it.
 - Pricing: an optional `JUSTTCG_BACKUP_API_KEY` takes over for the rest of a build once `JUSTTCG_API_KEY` is rejected (401/403) or out of daily or monthly requests; hosted reads it from the optional `justtcg-backup-api-key` secret.
 - Admin: the JustTCG usage panel shows the primary and backup keys' quotas side by side, and **Check now** checks both (one failing doesn't stop the other). Builds record each key's own quota and requests, so a mid-run failover keeps both; existing `quota.json` files read as the primary. The API Lambda now gets the backup secret too (`sst deploy`).

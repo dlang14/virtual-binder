@@ -36,8 +36,35 @@
 
   // ---- storage ----
   var store, storageOK = true;
-  function blank() { return { version: 1, active: null, binders: [], allCards: { shared: false, sharePrices: false } }; }
+  function blank() { return { version: 1, active: null, binders: [], allCards: { shared: false, sharePrices: false }, wishlist: { shared: false, sharePrices: false, items: [] } }; }
   function cleanAllCards(ac) { var sh = !!(ac && ac.shared); return { shared: sh, sharePrices: !!(sh && ac && ac.sharePrices) }; }
+  function cleanWishItem(it) {
+    if (!it || typeof it !== "object") return null;
+    var id = String(it.id || "").trim().slice(0, 128), name = String(it.name || "").trim().slice(0, 200);
+    if (!id || !name) return null;
+    var img = String(it.image || "").trim().slice(0, 500);
+    if (img && !/^https:\/\//.test(img)) img = "";
+    return {
+      id: id, name: name,
+      setId: String(it.setId || "").trim().slice(0, 80),
+      setName: String(it.setName || "").trim().slice(0, 160),
+      number: String(it.number || "").trim().slice(0, 40),
+      image: img,
+      printing: String(it.printing || "").trim().slice(0, 80),
+      tcgplayerId: String(it.tcgplayerId || "").trim().slice(0, 40),
+      addedAt: String(it.addedAt || "").trim().slice(0, 40)
+    };
+  }
+  function cleanWishlist(w) {
+    var sh = !!(w && w.shared), seen = {}, items = [];
+    (Array.isArray(w && w.items) ? w.items : []).forEach(function (raw) {
+      var it = cleanWishItem(raw); if (!it) return;
+      var dk = it.id + "|" + it.printing.toLowerCase();
+      if (seen[dk]) return;
+      seen[dk] = 1; items.push(it);
+    });
+    return { shared: sh, sharePrices: !!(sh && w && w.sharePrices), items: items.slice(0, 1000) };
+  }
   function clean(b) {
     var n = b.layout === 4 ? 4 : 3, size = n * n;
     var pages = (Array.isArray(b.pages) ? b.pages : []).map(function (pg) {
@@ -61,6 +88,7 @@
     var s = blank();
     s.binders = (j.binders || []).map(clean);
     s.allCards = cleanAllCards(j.allCards);
+    s.wishlist = cleanWishlist(j.wishlist);
     s.active = s.binders.some(function (b) { return b.id === j.active; }) ? j.active : (s.binders[0] || {}).id || null;
     return s;
   }
@@ -442,6 +470,8 @@
     create: function () { var b = createPrompt(); if (b) VB.go("mybinder", b.id); },
     fromPreset: function (id) { newFromPreset(PRESETS.filter(function (x) { return x.id === id; })[0]); VB.go("mybinder", store.active); },
     allCards: function () { return Object.assign({}, cleanAllCards(store.allCards)); },
-    setAllCards: function (patch) { var curAc = cleanAllCards(store.allCards); var next = Object.assign(curAc, patch || {}); store.allCards = cleanAllCards(next); save(); return Object.assign({}, store.allCards); }
+    setAllCards: function (patch) { var curAc = cleanAllCards(store.allCards); var next = Object.assign(curAc, patch || {}); store.allCards = cleanAllCards(next); save(); return Object.assign({}, store.allCards); },
+    wishlist: function () { return cleanWishlist(store.wishlist); },
+    setWishlist: function (next) { store.wishlist = cleanWishlist(next); save(); return cleanWishlist(store.wishlist); }
   };
 })();
