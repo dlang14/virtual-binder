@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix: Wishlist TCGplayer search links for cards with no TCGplayer id (such as EUR-priced Galarian Gallery cards) search the name plus number/total (e.g. Suicune V GG38/GG70) instead of Suicune V GG38, which found nothing.
 - Wishlist: built-in, shareable Wishlist binder (separate from owned cards, assumes NM, zero JustTCG requests) with TCGdex market prices (EUR converted to USD via Frankfurter), TCGplayer buy links, and add-to-wishlist controls in Add cards, Set completion, gray unowned slots, and Friends' shared binders.
 - Base Set: **Shadowless Holo** and **Shadowless Normal** printings in Add cards, priced in USD from JustTCG's `Base Set (Shadowless)` product (Unlimited printing); a shadowless or 1st Edition row with no saved id now finds that product, and the price check accepts it.
 - Pricing: an optional `JUSTTCG_BACKUP_API_KEY` takes over for the rest of a build once `JUSTTCG_API_KEY` is rejected (401/403) or out of daily or monthly requests; hosted reads it from the optional `justtcg-backup-api-key` secret.

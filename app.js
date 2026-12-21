@@ -302,7 +302,7 @@
   // A gray slot: the card's picture and, when TCGdex knows this card id, its market price.
   function missingPopup(s, i) {
     var c = s.completeList[i], W = window.VB && window.VB.wishlist;
-    zoomWishItem = { id: c.id, name: c.name, setId: s.dexId || "", setName: s.name, number: c.number, image: c.thumb || "", tcgplayerId: "" };
+    zoomWishItem = { id: c.id, name: c.name, setId: s.dexId || "", setName: s.name, number: c.number, image: c.thumb || "", tcgplayerId: "", setTotal: s.official || "" };
     setZoomImg(c.thumb ? [{ img: c.thumb, thumb: c.thumb, source: "db" }] : [], null);
     var buyUrl = W ? W.tcgplayerUrl(zoomWishItem) : "https://www.tcgplayer.com/search/pokemon/product?q=" + encodeURIComponent(c.name + " " + c.number);
     $("zoomInfo").innerHTML = "<h3>" + esc(c.name) + "</h3><div>" + esc(s.name) + " · #" + esc(c.number) + " · not in your collection</div><dl><dt>Market price</dt><dd id=\"missPrice\">Looking it up on TCGdex…</dd></dl>" +
@@ -316,10 +316,10 @@
     ]).then(function (res) {
       var fx = res[0], j = res[1];
       var pp = window.VB.completion && window.VB.completion.pickPrice(j.pricing), el = $("missPrice"); if (!el) return;
-      if (pp && pp.pid) {
-        if (zoomWishItem && zoomWishItem.id === c.id) zoomWishItem.tcgplayerId = String(pp.pid);
-        var buy = $("missBuy"); if (buy && W) buy.href = W.tcgplayerUrl(zoomWishItem, pp.pid);
-      }
+      var same = zoomWishItem && zoomWishItem.id === c.id;
+      if (pp && pp.pid && same) zoomWishItem.tcgplayerId = String(pp.pid);
+      var buy = $("missBuy");
+      if (buy && W && same) buy.href = W.tcgplayerUrl(zoomWishItem, pp && pp.pid, j.set && j.set.cardCount && j.set.cardCount.official);
       if (!pp) { el.textContent = "TCGdex has no price for this card."; return; }
       var fmt = W ? W.formatUsdPrice(pp, fx) : null;
       el.textContent = fmt ? fmt.text + " · " + fmt.source + (pp.upd ? " · " + pp.upd : "") : (pp.cur === "USD" ? money(pp.c) : "€" + (pp.c / 100).toFixed(2)) + " · " + pp.src + (pp.upd ? " · " + pp.upd : "");
