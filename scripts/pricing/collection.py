@@ -215,6 +215,8 @@ def _calls(service: PricingService) -> Dict[str, object]:
     out: Dict[str, object] = {}
     if service.provider is not None:
         out["JustTCG requests"] = service.provider.requests_made
+        if service.provider.searches_made:
+            out["JustTCG searches (included above)"] = service.provider.searches_made
         q = service.provider.quota
         if q.get("apiDailyRequestsRemaining") is not None:
             out["JustTCG remaining today/month"] = f"{q.get('apiDailyRequestsRemaining')}/{q.get('apiRequestsRemaining')}"

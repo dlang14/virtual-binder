@@ -516,7 +516,7 @@ class PricePending(Base):
 
     def test_outages_and_the_build_budget_are_pending_but_a_rejected_key_is_not(self):
         for fail, pending in ((429, True), (503, True), (401, False), (403, False)):
-            out = JustTcgClient("k", request=FakeJustTcg(fail=fail), pace=0, sleep=lambda s: None).fetch([("1", Condition.NM)])
+            out = JustTcgClient("k", request=FakeJustTcg(fail=fail), pace=0, sleep=lambda s: None, warn=lambda m: None).fetch([("1", Condition.NM)])
             self.assertEqual(out[("1", Condition.NM)].pending, pending, fail)
         down = JustTcgClient("k", request=lambda *a, **kw: HttpResult(0, {"error": "URLError"}, {}), pace=0).fetch([("1", Condition.NM)])
         self.assertTrue(down[("1", Condition.NM)].pending)       # network error

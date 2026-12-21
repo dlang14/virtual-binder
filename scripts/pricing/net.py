@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import threading
 import time
 import urllib.error
@@ -82,6 +83,16 @@ def request_json(url: str, *, headers: Optional[dict] = None, body: object = Non
     return HttpResult(0, {"error": err}, {})
 
 
+def warn_stderr(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
+def auth_warning(provider: str, status: int, env_name: str) -> str:
+    """The one-line warning for a rejected key. The "pricing warning:" prefix is what the hosted builder forwards to its log."""
+    return (f"pricing warning: {provider} rejected the API key (HTTP {status}); it looks expired or invalid. "
+            f"Replace {env_name} (the Secrets Manager secret when hosted); until then {provider} lookups fail.")
+
+
 def load_env_file(path: str) -> Dict[str, str]:
     """Read KEY=VALUE lines from a .env file ('#' comments, optional quotes, optional 'export '). Missing file -> {}."""
     out: Dict[str, str] = {}
@@ -100,7 +111,7 @@ def load_env_file(path: str) -> Dict[str, str]:
     return out
 
 
-def get_keys(env_path: str, names=("JUSTTCG_API_KEY", "PKMNPRICES_API_KEY")) -> Dict[str, str]:
+def get_keys(env_path: str, names=("JUSTTCG_API_KEY", "JUSTTCG_BACKUP_API_KEY", "PKMNPRICES_API_KEY")) -> Dict[str, str]:
     """API keys by variable name: real environment variables win over the .env file. Empty values are dropped.
     Callers should report which names are present, never the values."""
     file_vals = load_env_file(env_path)

@@ -17,8 +17,8 @@
     GET    /api/friends/binders/<owner>/<id>         Read-only live view of one shared binder (yours or another user's)
     GET    /api/picks    /  PUT /api/picks {"picks"}     Pokédex picks ({dex number: entry key}), saved per user
     GET    /api/admin/users                          ADMIN only; each user's usage today vs. limits (UTC day)
-    GET    /api/admin/justtcg                        ADMIN only; JustTCG quota (last reported) and requests per user
-    POST   /api/admin/justtcg/check                  ADMIN only; one light JustTCG call for a fresh quota (once a minute)
+    GET    /api/admin/justtcg                        ADMIN only; JustTCG quota (last reported) for the primary and backup keys, requests per user
+    POST   /api/admin/justtcg/check                  ADMIN only; one light JustTCG call per key for a fresh quota (once a minute per key)
     POST   /api/admin/users/<username>/disable|enable  ADMIN only
 
 API Gateway's JWT authorizer guards every route but /api/health; the handler still checks the token use, the client and
@@ -151,7 +151,7 @@ class App:
             return self.list_users(p)
         if (m, path) == ("GET", "/api/admin/justtcg"):
             auth.require_admin(p)
-            return self.usage.report(self.directory.list_users())
+            return self._justtcg_report()
         if (m, path) == ("POST", "/api/admin/justtcg/check"):
             auth.require_admin(p)
             req.json(JSON_LIMIT)
@@ -255,20 +255,54 @@ class App:
             u["usage"] = self._limits(who)
         return {"users": users, "me": p.sub, "day": self.limits.day()}
 
+    def _justtcg_keys(self, strict: bool = True) -> Dict[str, str]:
+        """{slot: key} for the keys that have a value; the backup only when it differs from the primary. strict=False: a secret that
+        can't be read counts as unset (viewing the page shouldn't fail on it)."""
+        found: Dict[str, str] = {}
+        for slot, arn in (("primary", self.s.justtcg_secret_arn), ("backup", self.s.justtcg_backup_secret_arn)):
+            try:
+                key = self.secrets.get(arn) if self.secrets and arn else None
+            except Exception:
+                if strict:
+                    raise
+                traceback.print_exc()
+                key = None
+            if key and key not in found.values():
+                found[slot] = key
+        return found
+
+    def _justtcg_report(self, keys: Optional[Dict[str, str]] = None) -> dict:
+        keys = self._justtcg_keys(strict=False) if keys is None else keys
+        return self.usage.report(self.directory.list_users(), backup_configured="backup" in keys)
+
     def check_justtcg(self, p: auth.Principal) -> dict:
-        """One light JustTCG call (GET /games) for a fresh quota; at most once a minute, logged as the admin's 'check'."""
-        snap = self.usage.quota()
-        if snap and self.clock() - snap["at"] < CHECK_EVERY:
-            return {"checked": False, **self.usage.report(self.directory.list_users())}
-        key = self.secrets.get(self.s.justtcg_secret_arn) if self.secrets else None
-        if not key:
+        """One light JustTCG call (GET /games) per key for a fresh quota; each key at most once a minute, logged as the admin's 'check'.
+        One key failing doesn't stop the other's check; it comes back under "errors" (a 502 when no key could be checked)."""
+        keys = self._justtcg_keys()
+        if not keys:
             raise HttpError(503, "no JustTCG key is set up")
-        res = self.request(JUSTTCG_GAMES, headers={"x-api-key": key}, tries=1, timeout=10)
-        meta = res.data.get("_metadata") if res.status == 200 and isinstance(res.data, dict) else None
-        if not meta:
-            raise HttpError(502, f"JustTCG didn't report usage (HTTP {res.status})")
-        self.usage.record(p.sub, "check", 1, 0, meta)
-        return {"checked": True, **self.usage.report(self.directory.list_users())}
+        snaps = self.usage.quotas()
+        due = [s for s in keys if not (snaps[s] and self.clock() - snaps[s]["at"] < CHECK_EVERY)]
+        checked, errors = [], {}
+        for slot in due:
+            try:
+                res = self.request(JUSTTCG_GAMES, headers={"x-api-key": keys[slot]}, tries=1, timeout=10)
+            except Exception:
+                traceback.print_exc()
+                errors[slot] = "couldn't reach JustTCG"
+                continue
+            meta = res.data.get("_metadata") if res.status == 200 and isinstance(res.data, dict) else None
+            if not meta:
+                errors[slot] = f"JustTCG didn't report usage (HTTP {res.status})"
+                continue
+            if slot == "primary":
+                self.usage.record(p.sub, "check", 1, 0, meta)
+            else:
+                self.usage.record(p.sub, "check", 1, 0, None, backup={"requests": 1, "quota": meta})
+            checked.append(slot)
+        if errors and not checked:
+            raise HttpError(502, "; ".join(f"{s} key: {e}" if len(keys) > 1 else e for s, e in errors.items()))
+        return {"checked": bool(checked), "errors": errors, **self._justtcg_report(keys)}
 
     def set_access(self, p: auth.Principal, username: str, enabled: bool) -> dict:
         user = self.directory.get_user(username)

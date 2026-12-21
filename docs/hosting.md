@@ -10,7 +10,7 @@ The hosted site at `myvirtualbinder.com` gives each invited person their own bin
 | Cognito user pool, web client, `ADMIN` and `USER` groups | OpenTofu (`infra/modules/auth`) | Sign-in. Only an admin can create accounts; there's no sign-up or self-service password reset. |
 | DynamoDB table | OpenTofu (`infra/modules/data`) | Per-user profile, build status, daily counters, My Binders and Pokédex picks. |
 | S3 bucket (private, Block Public Access on) | OpenTofu (`infra/modules/storage`) | Each user's CSV, `binder-data.js` and price history, plus a shared lookup cache with no user data. |
-| Secrets Manager secrets | OpenTofu (`infra/modules/secrets`) | The JustTCG and PkmnPrices API keys. Created empty; you add the values. |
+| Secrets Manager secrets | OpenTofu (`infra/modules/secrets`) | The JustTCG (primary and optional backup) and PkmnPrices API keys. Created empty; you add the values. |
 | SSM parameters under `/virtual-binder/<stage>/` | OpenTofu | Every id SST needs. |
 | HTTP API (API Gateway) with a Cognito JWT authorizer, `ApiHandler` and `Builder` Lambdas | SST (`sst.config.ts`) | The API is `hosted/vb_hosted/api.py`; the builder runs `scripts/build.py` for one user at a time. |
 | `NightlyRefresh` Cron | SST (`sst.config.ts`) | Starts a full **Refresh prices** for every account at 08:00 UTC (3 AM ET). |
@@ -50,14 +50,14 @@ After a **CSV upload** the builder keeps going past those caps until every image
 
 ### JustTCG usage
 
-Every build that sent at least one request writes what it spent (`build.py --usage-file`: requests, cards, and the `_metadata` quota JustTCG sent with its last answer). A "request" is one JustTCG HTTP call (up to 20 cards on the free tier). The builder files it under the user and trigger (`manual`, `nightly`, `upload`, `card-change`). The key stays in Secrets Manager and is never stored or sent to the browser.
+Every build that sent at least one request writes what it spent (`build.py --usage-file`: requests, cards, and the `_metadata` quota JustTCG sent with its last answer; when a run fails over, the backup key's own requests, cards and quota too). A "request" is one JustTCG HTTP call (up to 20 cards on the free tier). The builder files it under the user and trigger (`manual`, `nightly`, `upload`, `card-change`). The key stays in Secrets Manager and is never stored or sent to the browser.
 
-- `shared/justtcg/quota.json`: the newest quota JustTCG reported (plan, per-minute limit, daily and monthly used / limit / remaining). The billing-month meter on the Admin tab (for example 66/1000) is this counter, not a sum of the app's log.
-- `shared/justtcg/runs/<YYYY-MM>.json`: one line per build that sent requests, with JustTCG's counters after it. One file per UTC month. A 0-request run (a cache-hit nightly, for example) is not logged and does not appear in the table.
+- `shared/justtcg/quota.json`: the newest quota JustTCG reported for each key (plan, per-minute limit, daily and monthly used / limit / remaining): the primary key's at the top level (so a file from before the backup key reads as the primary's), the backup key's under `backup`. The billing-month meters on the Admin tab (for example 66/1000) are these counters, not a sum of the app's log. A key that answers 429 (out of requests) shows as used up until its next report.
+- `shared/justtcg/runs/<YYYY-MM>.json`: one line per build that sent requests, with the primary key's counters after it; when the backup key sent some, its share is under `backup`. One file per UTC month. A 0-request run (a cache-hit nightly, for example) is not logged and does not appear in the table.
 
-The **Admin** tab reads those, so viewing it costs no JustTCG request. It shows today and this billing month against the plan, with resets (daily at 00:00 UTC, shown in Eastern; monthly on the JustTCG billing date), and a table per user: today, this month, by trigger, and the last run, plus all users together and the nightly job. **Check now** makes one light call (`GET /v1/games`) for a fresh quota, at most once a minute, logged as `check`. That call is counted as one request in the app's log; JustTCG may not increment its billing-month meter for it.
+The **Admin** tab reads those, so viewing it costs no JustTCG request. It shows a **Primary key** and a **Backup key** panel (the backup says so when none is set up, or when it hasn't been checked yet), each with today and this billing month against the plan, with resets (daily at 00:00 UTC, shown in Eastern; monthly on the JustTCG billing date), and a table per user: today, this month, by trigger, and the last run, plus all users together and the nightly job. **Check now** makes one light call (`GET /v1/games`) per key for a fresh quota, at most once a minute per key, logged as `check`; if one key is rejected or errors, the other is still checked and the error is shown next to the button. Each call is counted as one request in the app's log; JustTCG may not increment its billing-month meter for it.
 
-Reconciling: JustTCG's monthly counter after each logged run should grow by that run's requests; any extra is shown as usage from outside the app (another script using the same key, for example). A drop in the counter marks a new billing period. "Today" compares JustTCG's daily count with what the app logged before that report.
+Reconciling (per key): JustTCG's monthly counter after each logged run should grow by that run's requests; any extra is shown as usage from outside the app (another script using the same key, for example). A drop in the counter marks a new billing period. "Today" compares JustTCG's daily count with what the app logged before that report.
 
 ## One-time setup
 
@@ -120,6 +120,9 @@ Without keys, cards show PriceCharting prices from each user's export, the same 
 ```bash
 read -rs KEY && aws secretsmanager put-secret-value --profile dlang-sandbox --region us-east-1 \
   --secret-id virtual-binder/prod/justtcg-api-key --secret-string "$KEY"; unset KEY
+# Optional backup JustTCG key (needs the tofu apply that creates the secret, then a redeploy):
+read -rs KEY && aws secretsmanager put-secret-value --profile dlang-sandbox --region us-east-1 \
+  --secret-id virtual-binder/prod/justtcg-backup-api-key --secret-string "$KEY"; unset KEY
 read -rs KEY && aws secretsmanager put-secret-value --profile dlang-sandbox --region us-east-1 \
   --secret-id virtual-binder/prod/pkmnprices-api-key --secret-string "$KEY"; unset KEY
 ```

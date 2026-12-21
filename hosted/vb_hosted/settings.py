@@ -19,6 +19,7 @@ class Settings:
     client_id: Optional[str] = None
     builder_function: str = ""
     justtcg_secret_arn: str = ""
+    justtcg_backup_secret_arn: str = ""   # optional: no secret, no failover
     pkmnprices_secret_arn: str = ""
     refresh_daily_limit: int = 3      # USER: uploads + "refresh prices" per UTC day
     change_daily_limit: int = 100     # USER: adds, edits and removes per UTC day
@@ -32,6 +33,7 @@ class Settings:
         return cls(table_name=env.get("TABLE_NAME", ""), bucket_name=env.get("BUCKET_NAME", ""),
                    user_pool_id=env.get("USER_POOL_ID", ""), client_id=env.get("USER_POOL_CLIENT_ID") or None,
                    builder_function=env.get("BUILDER_FUNCTION", ""), justtcg_secret_arn=env.get("JUSTTCG_SECRET_ARN", ""),
+                   justtcg_backup_secret_arn=env.get("JUSTTCG_BACKUP_SECRET_ARN", ""),
                    pkmnprices_secret_arn=env.get("PKMNPRICES_SECRET_ARN", ""),
                    refresh_daily_limit=_int(env, "REFRESH_DAILY_LIMIT", 3), change_daily_limit=_int(env, "CHANGE_DAILY_LIMIT", 100),
                    upload_max_bytes=_int(env, "UPLOAD_MAX_BYTES", 4_000_000), upload_max_rows=_int(env, "UPLOAD_MAX_ROWS", 5000),

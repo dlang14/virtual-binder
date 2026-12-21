@@ -46,7 +46,7 @@ class Server:
 
 
 def client(ft, server, **kw):
-    return JustTcgClient("k", request=server, pace=0, sleep=ft.sleep, clock=ft.now, **kw)
+    return JustTcgClient("k", request=server, pace=0, sleep=ft.sleep, clock=ft.now, warn=lambda m: None, **kw)
 
 
 def pairs(n):   # n distinct products = ceil(n / 20) requests

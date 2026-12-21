@@ -32,6 +32,7 @@ SNAPSHOT = re.compile(r"^\d{4}-\d{2}-\d{2}\.json$")
 # Per-user or PriceCharting-derived cache files that must not be shared between users.
 PRIVATE_CACHE = re.compile(r"^(pc_.*|completion_sets|images)\.json$")
 IMAGE_SUMMARY = re.compile(r"^image fill: .*$", re.M)
+PRICING_WARNING = re.compile(r"^pricing warning: .*$", re.M)   # a rejected price API key; never holds the key or card names
 # Change builds reuse images found earlier; full builds (upload, refresh) look for missing ones within a time budget.
 CHANGE_FLAGS = ["--price-new-only", "--max-justtcg-requests", "3", "--max-pkmnprices-requests", "3",
                 "--no-pc-photos", "--fill-images", "0"]
@@ -162,6 +163,8 @@ class Builder:
         summary = IMAGE_SUMMARY.search(out)
         if summary:
             print(summary.group(0), flush=True)   # counts only; no card names
+        for warning in dict.fromkeys(PRICING_WARNING.findall(out)):
+            print(warning, flush=True)   # the build's own output isn't logged, so a bad key would otherwise be silent
         if p.returncode != 0:
             lines = [ln for ln in out.splitlines() if ln.strip()]
             return {"ok": False, "message": (lines[-1] if lines else "build failed")[:300], "pending": 0, "mode": mode}
@@ -187,7 +190,7 @@ class Builder:
                 with open(path, encoding="utf-8") as f:
                     u = json.load(f)
                 Usage(self.objects, self.clock).record(sub, trigger, int(u.get("requests") or 0), int(u.get("cards") or 0),
-                                                       u.get("quota") or {}, u.get("at"))
+                                                       u.get("quota") or {}, u.get("at"), u.get("backup"))
         except Exception:
             traceback.print_exc()
 
@@ -235,11 +238,12 @@ class Builder:
     def _env(self) -> Dict[str, str]:
         if self._keys is None:
             self._keys = {}
-            for name, arn in (("JUSTTCG_API_KEY", self.s.justtcg_secret_arn), ("PKMNPRICES_API_KEY", self.s.pkmnprices_secret_arn)):
+            for name, arn in (("JUSTTCG_API_KEY", self.s.justtcg_secret_arn), ("JUSTTCG_BACKUP_API_KEY", self.s.justtcg_backup_secret_arn),
+                              ("PKMNPRICES_API_KEY", self.s.pkmnprices_secret_arn)):
                 value = self.secrets.get(arn)
                 if value:
                     self._keys[name] = value
-        env = {k: v for k, v in os.environ.items() if k not in ("JUSTTCG_API_KEY", "PKMNPRICES_API_KEY")}
+        env = {k: v for k, v in os.environ.items() if k not in ("JUSTTCG_API_KEY", "JUSTTCG_BACKUP_API_KEY", "PKMNPRICES_API_KEY")}
         env.update(self._keys)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         return env

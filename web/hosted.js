@@ -499,23 +499,33 @@
     return '<div class="vb-meter"><div><b>' + label + "</b> " + esc(q.used) + " / " + esc(q.limit) + " used · " + esc(q.remaining) + " left" +
       (note ? ' <span class="vb-meta">' + note + "</span>" : "") + '</div><div class="vb-bar"><span style="width:' + pct + '%"></span></div></div>';
   }
-  function justtcgHtml(r) {
-    var q = r.quota, c = r.reconcile, T = ["nightly", "manual", "upload", "card-change", "check"];
-    var head = !q ? "<p>No JustTCG usage reported yet. It's recorded from the next refresh, or use Check now.</p>" :
+  // One key's panel: its plan, last report, daily and monthly meters, and what the app logged against it.
+  function keyHtml(title, q, c, empty, now) {
+    var body = !q ? "<p>" + empty + "</p>" :
       "<p>Plan <b>" + esc(q.plan || "?") + "</b> · as of " + esc(etTime(q.at)) + (q.perMinute ? " · " + esc(q.perMinute) + " requests a minute" : "") + "</p>" +
-      meter("Today", q.daily, (q.daily.resetSince ? "reset since the last report · " : "") + "resets " + esc(etTime(nextUtcMidnight(r.now)))) +
+      meter("Today", q.daily, (q.daily.resetSince ? "reset since the last report · " : "") + "resets " + esc(etTime(nextUtcMidnight(now)))) +
       meter("This billing month", q.monthly, "resets on your JustTCG billing date");
+    var spent = q && ((!q.daily.resetSince && q.daily.remaining === 0) ? "out of requests today" : q.monthly && q.monthly.remaining === 0 ? "out of requests this month" : "");
     var rec = "";
     if (c && c.jtMonth != null) rec += "Since " + esc(etTime(c.since)) + " the app logged " + esc(c.appMonth) + " requests; " +
       (c.outsideMonth ? "<b>JustTCG counted " + esc(c.outsideMonth) + " more from outside the app</b>" : "JustTCG counted none from outside the app") + ".";
     if (c && c.jtToday != null) rec += " Today: JustTCG " + esc(c.jtToday) + ", app " + esc(c.appToday) + (c.outsideToday ? " (" + esc(c.outsideToday) + " outside)" : "") + ".";
+    return '<div class="vb-key"><h3>' + title + (spent ? ' <span class="vb-badge warn">' + spent + "</span>" : "") + "</h3>" + body +
+      (rec ? '<p class="vb-sub">' + rec + "</p>" : "") + "</div>";
+  }
+  function justtcgHtml(r) {
+    var T = ["nightly", "manual", "upload", "card-change", "check"], b = r.backup || {};
+    var head = '<div class="vb-keys">' +
+      keyHtml("Primary key", r.quota, r.reconcile, "No usage reported yet. It's recorded from the next refresh, or use Check now.", r.now) +
+      keyHtml("Backup key", b.quota, b.reconcile, b.configured ? "Not checked yet. It's used when the primary key is out of requests or rejected; use Check now to see its quota." :
+        "No backup key set up. Add one to fail over when the primary runs out (see docs/hosting.md).", r.now) + "</div>";
     var rows = r.users.map(function (u) {
       return "<tr><td>" + esc(u.name) + '</td><td class="r">' + u.today + '</td><td class="r">' + u.month + "</td>" +
         T.map(function (t) { return '<td class="r">' + (u.byTrigger[t] || 0) + "</td>"; }).join("") +
         "<td>" + (u.last ? esc(etTime(u.last.at)) + " · " + esc(u.last.trigger) + " · " + esc(u.last.requests) + " req, " + esc(u.last.cards) + " cards" : "—") + "</td></tr>";
     }).join("");
     var n = r.nightly;
-    return head + (rec ? '<p class="vb-sub">' + rec + "</p>" : "") +
+    return head +
       '<div class="vb-scroll"><table class="vb-table"><thead><tr><th>User</th><th class="r">Today</th><th class="r">Month</th>' +
       T.map(function (t) { return '<th class="r">' + esc(t) + "</th>"; }).join("") + "<th>Last run</th></tr></thead><tbody>" + rows +
       '<tr class="vb-total"><td>All users</td><td class="r">' + r.app.today + '</td><td class="r">' + r.app.month + '</td><td colspan="' + T.length + '"></td><td></td></tr>' +
@@ -523,17 +533,21 @@
       (n.last ? esc(etTime(n.last.at)) + " · " + esc(n.last.requests) + " req, " + esc(n.last.cards) + " cards" : "—") + "</td></tr>" +
       "</tbody></table></div>" + '<p class="vb-sub">Requests in the app\'s UTC month (' + esc(r.month) + "); counts are JustTCG requests (one per up to 20 cards).</p>";
   }
+  function checkMsg(out) {
+    var bad = Object.keys(out.errors || {}).map(function (k) { return k + " key: " + out.errors[k]; });
+    return (out.checked ? "Updated." : "Checked less than a minute ago.") + (bad.length ? " " + bad.join("; ") + "." : "");
+  }
   function justtcg(out) { $("vbJt").innerHTML = justtcgHtml(out); }
   function admin() {
     var v = $("adminView");
-    v.innerHTML = '<section class="vb-panel"><h2>JustTCG usage</h2><p class="vb-sub">Everyone\'s price requests share one JustTCG key. Viewing this costs no requests.</p>' +
-      '<div id="vbJt">Loading…</div><button type="button" class="vb-quiet" id="vbJtCheck">Check now (1 request)</button> <span class="vb-meta" id="vbJtMsg"></span></section>' +
+    v.innerHTML = '<section class="vb-panel"><h2>JustTCG usage</h2><p class="vb-sub">Everyone\'s price requests share the primary JustTCG key and move to the backup key when it is out of requests or rejected. Viewing this costs no requests.</p>' +
+      '<div id="vbJt">Loading…</div><button type="button" class="vb-quiet" id="vbJtCheck">Check now (1 request per key)</button> <span class="vb-meta" id="vbJtMsg"></span></section>' +
       '<section class="vb-panel"><h2>Users</h2><p class="vb-sub">Revoking access turns the account off and signs it out everywhere. ' +
       "Invite people with the AWS CLI (see docs/hosting.md). Usage is for today and resets at midnight UTC.</p><div id=\"vbUsers\" class=\"vb-users\">Loading…</div></section>";
     api("GET", "/api/admin/justtcg").then(justtcg).catch(function (e) { $("vbJt").textContent = e.message; });
     $("vbJtCheck").addEventListener("click", function () {
       var b = this; b.disabled = true;
-      api("POST", "/api/admin/justtcg/check", {}).then(function (out) { justtcg(out); $("vbJtMsg").textContent = out.checked ? "Updated." : "Checked less than a minute ago."; })
+      api("POST", "/api/admin/justtcg/check", {}).then(function (out) { justtcg(out); $("vbJtMsg").textContent = checkMsg(out); })
         .catch(function (e) { $("vbJtMsg").textContent = e.message; }).then(function () { b.disabled = false; });
     });
     api("GET", "/api/admin/users").then(function (out) {

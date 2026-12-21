@@ -593,6 +593,28 @@ class PageBuilder(unittest.TestCase):
         self.assertEqual((env["JUSTTCG_API_KEY"], env["PKMNPRICES_API_KEY"]), ("jt-secret", "pp-secret"))
         self.assertNotIn("jt-secret", json.dumps(self.table.builds) + repr(self.objects.items))
 
+    def test_a_rejected_price_key_warning_reaches_the_log_once(self):
+        warning = "pricing warning: JustTCG rejected the API key (HTTP 401); it looks expired or invalid."
+        self.run.out = f"12 rows in collection.csv\n{warning}\n{warning}\n"
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            self.start("u1", "change")
+        self.assertEqual(log.getvalue().count(warning), 1)
+        self.assertNotIn("jt-secret", log.getvalue())
+
+    def test_the_backup_key_is_optional_and_only_goes_into_the_build_environment(self):
+        self.start("u1", "change")
+        self.assertNotIn("JUSTTCG_BACKUP_API_KEY", self.run.calls[0].env)   # no backup secret configured
+        self.builder.s = Settings(justtcg_secret_arn="arn:jt", justtcg_backup_secret_arn="arn:jt2", pkmnprices_secret_arn="arn:pp")
+        self.builder.secrets = MemorySecrets({"arn:jt": "jt-secret", "arn:jt2": "jt-backup", "arn:pp": "pp-secret"})
+        self.builder._keys = None
+        self.start("u1", "change")
+        self.assertEqual(self.run.calls[-1].env["JUSTTCG_BACKUP_API_KEY"], "jt-backup")
+        self.assertNotIn("jt-backup", json.dumps(self.table.builds) + repr(self.objects.items))
+        self.builder.secrets = MemorySecrets({"arn:jt": "jt-secret"})   # secret named but not filled in yet
+        self.builder._keys = None
+        self.start("u1", "change")
+        self.assertNotIn("JUSTTCG_BACKUP_API_KEY", self.run.calls[-1].env)
+
     def test_no_key_set_yet_means_no_key_in_the_environment(self):
         self.builder.secrets = MemorySecrets({})
         os.environ["JUSTTCG_API_KEY"] = "stray"

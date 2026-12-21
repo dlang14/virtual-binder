@@ -227,8 +227,11 @@ Each English card is priced at **its own condition and printing**, not with one 
 **Where prices come from.**
 
 1. [TCGdex](https://tcgdex.dev/) supplies each card's TCGplayer product id.
-2. [PkmnPrices](https://pkmnprices.com) name search is the rescue for cards TCGdex has no id for (many promos and 30th Celebration cards). It's used once per card, and the id is remembered.
+2. A [JustTCG](https://justtcg.com) name + number search is the rescue for cards TCGdex has no id for (many promos and 30th Celebration cards). It uses the same key, is used once per card (the answer is cached for a week), and the id is remembered in the id registry. The same search swaps a product that has none of the card's printing (say, a 1st Edition-only product for an Unlimited Holo row) for one that has it, unless you pinned the id by hand.
 3. [JustTCG](https://justtcg.com) gives the TCGplayer market price at each condition, by product id, in batches of 20 cards per request.
+4. [PkmnPrices](https://pkmnprices.com) is deprecated: only tried, when its key is set, for a card neither TCGdex nor JustTCG has an id for.
+
+A rejected (401/403) key is reported once per build on stderr as "pricing warning: ..." (the hosted builder copies it to its log).
 
 **Request limits.** JustTCG's free plan allows 10 requests a minute, 100 a day and 1,000 a month. A build sends at most 9 a minute (or, once JustTCG reports your plan, its per-minute limit less one), so a long first build just takes a few minutes. A per-minute 429 waits for `Retry-After` (or a minute) and tries again, up to 3 times. A daily or monthly 429 is never retried: the rest of the build is skipped, the message says which limit was hit, and the affected cards show "price pending" until a later build. PkmnPrices (60 a minute) is held to 55 a minute, and its daily credit limit isn't retried either.
 
@@ -248,15 +251,16 @@ PriceCharting stays only as that labelled last resort: its price is for an ungra
 
 ```
 JUSTTCG_API_KEY=...
+JUSTTCG_BACKUP_API_KEY=...   # optional
 PKMNPRICES_API_KEY=...
 ```
 
-`.env.example` shows the format. Without `JUSTTCG_API_KEY` the build runs normally and every card keeps its labelled PriceCharting price. Keys are only ever sent in a request header, and never printed or saved.
+`.env.example` shows the format. Without `JUSTTCG_API_KEY` the build runs normally and every card keeps its labelled PriceCharting price. `JUSTTCG_BACKUP_API_KEY` is optional: once `JUSTTCG_API_KEY` is rejected (401/403) or out of daily or monthly requests, the build warns once and uses the backup for the rest of that run. Keys are only ever sent in a request header, and never printed or saved.
 
 **Limits and caching.**
 
-- JustTCG's free tier allows 100 requests a day and 1,000 a month. A full refresh of about 250 cards is roughly 13 requests. The build stops after `--max-justtcg-requests` (default 30).
-- PkmnPrices allows 500 credits a day; each card is searched at most once (`--max-pkmnprices-requests`, default 100).
+- JustTCG's free tier allows 100 requests a day and 1,000 a month. A full refresh of about 250 cards is roughly 13 requests. The build stops after `--max-justtcg-requests` (default 30); at most `--max-justtcg-searches` (default 10) of those are card searches.
+- PkmnPrices (deprecated) allows 500 credits a day; each card is searched at most once (`--max-pkmnprices-requests`, default 100).
 - Prices are cached for 24 hours in `data/cache/justtcg_prices.json`, so a second ordinary build the same day (including a hosted CSV upload) makes no price requests. `--refresh-prices` (the hosted nightly and manual refresh) ignores that cache and refetches every card; if a card gets no fresh quote, the last listed JustTCG price is kept. `--price-new-only` (add, edit and remove) still uses the cache and only looks up never-priced cards. The resolved TCGplayer id for each card is saved in `data/tcgplayer_ids.json`, so later builds make no id lookups at all.
 - `--price-cache-only` prices from the cache and makes no price requests; `--pricecharting-only` skips the price APIs entirely.
 
