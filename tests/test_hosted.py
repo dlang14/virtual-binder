@@ -1067,6 +1067,122 @@ class FriendsBinders(unittest.TestCase):
         st, _ = self.call("GET", f"/api/friends/binders/{oid}/__all__", sub="sub-bob")
         self.assertEqual(st, 404)
 
+    def test_wishlist_save_dedupe_validation_and_zero_rebuild(self):
+        before_builds = len(self.app.builds.invoker.calls)
+        st, out = self.call("PUT", "/api/binders", {"store": {
+            "version": 1, "active": None, "binders": [],
+            "wishlist": {
+                "shared": False,
+                "sharePrices": True,   # cleared when shared is False
+                "items": [
+                    {"id": "base1-4", "name": "Charizard", "setId": "base1", "setName": "Base Set", "number": "4",
+                     "image": "https://assets.tcgdex.net/en/base/base1/4/low.webp", "printing": "", "tcgplayerId": "42382"},
+                    {"id": "base1-4", "name": "Charizard dup", "setId": "base1", "setName": "Base Set", "number": "4",
+                     "image": "https://assets.tcgdex.net/en/base/base1/4/low.webp", "printing": ""},
+                    {"id": "base1-4", "name": "Charizard", "setId": "base1", "setName": "Base Set", "number": "4",
+                     "image": "javascript:alert(1)", "printing": "Shadowless Holo"},
+                    {"id": "", "name": "Missing id"},
+                ],
+            },
+        }}, sub="sub-alice", groups="[USER]")
+        self.assertEqual((st, out), (200, {"saved": True}))
+        self.assertEqual(len(self.app.builds.invoker.calls), before_builds)
+
+        st, got = self.call("GET", "/api/binders", sub="sub-alice", groups="[USER]")
+        self.assertEqual(st, 200)
+        wl = got["store"]["wishlist"]
+        self.assertEqual((wl["shared"], wl["sharePrices"]), (False, False))
+        self.assertEqual(len(wl["items"]), 2)
+        self.assertEqual((wl["items"][0]["id"], wl["items"][0]["tcgplayerId"]), ("base1-4", "42382"))
+        self.assertEqual((wl["items"][1]["printing"], wl["items"][1]["image"]), ("Shadowless Holo", ""))
+
+        # Invalid wishlist shape -> 400
+        st_bad, _ = self.call("PUT", "/api/binders", {"store": {"binders": [], "wishlist": "nope"}}, sub="sub-alice", groups="[USER]")
+        self.assertEqual(st_bad, 400)
+        # Over limit -> 400
+        too_many = [{"id": f"c-{i}", "name": f"Card {i}"} for i in range(1001)]
+        st_over, _ = self.call("PUT", "/api/binders", {"store": {"binders": [], "wishlist": {"items": too_many}}}, sub="sub-alice", groups="[USER]")
+        self.assertEqual(st_over, 400)
+
+    def test_shareable_wishlist_binder_and_public_card_id(self):
+        from vb_hosted import friends as friends_mod
+        oid = friends_mod.owner_id("sub-alice")
+
+        # Private by default (even with no collection view uploaded)
+        self.call("PUT", "/api/binders", {"store": {
+            "version": 1, "active": None, "binders": [],
+            "wishlist": {
+                "shared": False, "sharePrices": False,
+                "items": [{"id": "base1-4", "name": "Charizard", "setId": "base1", "setName": "Base Set",
+                           "number": "4", "image": "https://assets.tcgdex.net/en/base/base1/4/low.webp", "tcgplayerId": "42382"}],
+            },
+        }}, sub="sub-alice", groups="[USER]")
+        st, listed = self.call("GET", "/api/friends/binders", sub="sub-bob")
+        self.assertEqual((st, listed["binders"]), (200, []))
+        st, _ = self.call("GET", f"/api/friends/binders/{oid}/__wishlist__", sub="sub-bob")
+        self.assertEqual(st, 404)
+
+        # Share wishlist without prices (works even with no S3 collection view)
+        self.call("PUT", "/api/binders", {"store": {
+            "version": 1, "active": None, "binders": [],
+            "wishlist": {
+                "shared": True, "sharePrices": False,
+                "items": [{"id": "base1-4", "name": "Charizard", "setId": "base1", "setName": "Base Set",
+                           "number": "4", "image": "https://assets.tcgdex.net/en/base/base1/4/low.webp", "tcgplayerId": "42382"}],
+            },
+        }}, sub="sub-alice", groups="[USER]")
+        st, listed = self.call("GET", "/api/friends/binders", sub="sub-bob")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(listed["binders"]), 1)
+        b = listed["binders"][0]
+        self.assertEqual((b["id"], b["name"], b["cardCount"], b["sharePrices"], b["isWishlist"]),
+                         ("__wishlist__", "Wishlist", 1, False, True))
+        self.assertNotIn("valueCents", b)
+
+        st, detail = self.call("GET", f"/api/friends/binders/{oid}/__wishlist__", sub="sub-bob")
+        self.assertEqual(st, 200)
+        self.assertEqual((detail["binder"]["id"], detail["binder"]["isWishlist"], detail["binder"]["sharePrices"], detail["binder"]["cardCount"]),
+                         ("__wishlist__", True, False, 1))
+        self.assertEqual(detail["binder"]["items"][0]["id"], "base1-4")
+        self.assertEqual(detail["binder"]["items"][0]["tcgplayerId"], "42382")
+
+        # Share wishlist with prices enabled
+        self.call("PUT", "/api/binders", {"store": {
+            "version": 1, "active": None, "binders": [],
+            "wishlist": {
+                "shared": True, "sharePrices": True,
+                "items": [{"id": "base1-4", "name": "Charizard", "setId": "base1", "setName": "Base Set", "number": "4"}],
+            },
+        }}, sub="sub-alice", groups="[USER]")
+        st, detail2 = self.call("GET", f"/api/friends/binders/{oid}/__wishlist__", sub="sub-bob")
+        self.assertEqual((st, detail2["binder"]["sharePrices"]), (200, True))
+
+        # Non-GET on __wishlist__ returns 405
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            st_m, _ = self.call(method, f"/api/friends/binders/{oid}/__wishlist__", {"name": "Nope"}, sub="sub-bob")
+            self.assertEqual(st_m, 405, method)
+
+        # Unsharing hides it immediately
+        self.call("PUT", "/api/binders", {"store": {
+            "version": 1, "active": None, "binders": [],
+            "wishlist": {"shared": False, "sharePrices": False, "items": []},
+        }}, sub="sub-alice", groups="[USER]")
+        st, _ = self.call("GET", f"/api/friends/binders/{oid}/__wishlist__", sub="sub-bob")
+        self.assertEqual(st, 404)
+
+        # Regular shared binder cards expose cardId and setId for 1-click Add to wishlist
+        c1 = self.sample_entry(key="100|Raw|0", pc_id="100", name="Charizard", cents=50000, number="4")
+        c1["match"] = {"id": "base1-4", "set": "base1", "rarity": "Rare Holo"}
+        self.put_view("sub-alice", [c1])
+        self.call("PUT", "/api/binders", {"store": {
+            "version": 1, "active": None, "binders": [],
+            "allCards": {"shared": True, "sharePrices": False},
+        }}, sub="sub-alice", groups="[USER]")
+        st, ac = self.call("GET", f"/api/friends/binders/{oid}/__all__", sub="sub-bob")
+        self.assertEqual(st, 200)
+        card = ac["binder"]["pages"][0][0]["card"]
+        self.assertEqual((card["cardId"], card["setId"]), ("base1-4", "base1"))
+
     def test_excludes_self_disabled_and_groupless_and_falls_back_to_email(self):
         self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "bb", "binders": [
             {"id": "bb", "name": "Bob Binder", "layout": 3, "shared": True, "pages": [[]]},

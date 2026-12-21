@@ -12,6 +12,9 @@ from .rest import HttpError
 OWNER_ID = re.compile(r"^[a-f0-9]{16}$")
 BINDER_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 ALL_CARDS_ID = "__all__"
+WISHLIST_ID = "__wishlist__"
+RESERVED_IDS = (ALL_CARDS_ID, WISHLIST_ID)
+MAX_WISHLIST_ITEMS = 1000
 PRICE_FIELDS = ("cond", "state", "printing", "unverified", "reason", "cents", "pcCents")
 
 
@@ -57,7 +60,7 @@ def _shared_binders_of(store: Optional[dict]) -> List[dict]:
     if not store or not isinstance(store.get("binders"), list):
         return []
     return [b for b in store["binders"]
-            if isinstance(b, dict) and b.get("shared") is True and b.get("id") and str(b["id"]) != ALL_CARDS_ID]
+            if isinstance(b, dict) and b.get("shared") is True and b.get("id") and str(b["id"]) not in RESERVED_IDS]
 
 
 def _shared_all_cards(store: Optional[dict]) -> Optional[dict]:
@@ -66,6 +69,55 @@ def _shared_all_cards(store: Optional[dict]) -> Optional[dict]:
     ac = store.get("allCards")
     if isinstance(ac, dict) and ac.get("shared") is True:
         return {"shared": True, "sharePrices": ac.get("sharePrices") is True}
+    return None
+
+
+def clean_wishlist_items(raw: Any) -> List[dict]:
+    if not isinstance(raw, list):
+        return []
+    out: List[dict] = []
+    seen = set()
+    for it in raw:
+        if not isinstance(it, dict):
+            continue
+        cid = str(it.get("id") or "").strip()[:128]
+        name = str(it.get("name") or "").strip()[:200]
+        if not cid or not name:
+            continue
+        printing = str(it.get("printing") or "").strip()[:80]
+        dk = (cid, printing.lower())
+        if dk in seen:
+            continue
+        seen.add(dk)
+        img = str(it.get("image") or "").strip()[:500]
+        if img and not img.startswith("https://"):
+            img = ""
+        out.append({
+            "id": cid,
+            "name": name,
+            "setId": str(it.get("setId") or "").strip()[:80],
+            "setName": str(it.get("setName") or "").strip()[:160],
+            "number": str(it.get("number") or "").strip()[:40],
+            "image": img,
+            "printing": printing,
+            "tcgplayerId": str(it.get("tcgplayerId") or "").strip()[:40],
+            "addedAt": str(it.get("addedAt") or "").strip()[:40],
+        })
+        if len(out) >= MAX_WISHLIST_ITEMS:
+            break
+    return out
+
+
+def _shared_wishlist(store: Optional[dict]) -> Optional[dict]:
+    if not store:
+        return None
+    wl = store.get("wishlist")
+    if isinstance(wl, dict) and wl.get("shared") is True:
+        return {
+            "shared": True,
+            "sharePrices": wl.get("sharePrices") is True,
+            "items": clean_wishlist_items(wl.get("items")),
+        }
     return None
 
 
@@ -147,6 +199,8 @@ def _public_card(entry: dict, sets_by_key: Dict[str, dict], include_prices: bool
         "images": list(entry.get("images") or ()),
         "species": list(entry.get("species") or ()),
         "rarity": str(match.get("rarity") or ""),
+        "cardId": str(match.get("id") or ""),
+        "setId": str(match.get("set") or ""),
     }
     if include_prices:
         card["unitCents"] = int(entry.get("unitCents") or 0)
@@ -328,22 +382,69 @@ def _detail_all_cards(entries: List[dict], sets_by_key: Dict[str, dict], set_ord
     return out
 
 
+def _wishlist_cover(items: List[dict]) -> Optional[List[dict]]:
+    img = next((it["image"] for it in items if it.get("image")), "")
+    return [{"img": img, "thumb": img, "source": "db"}] if img else None
+
+
+def _summarize_wishlist(wl: dict) -> dict:
+    items = wl["items"]
+    return {
+        "id": WISHLIST_ID,
+        "name": "Wishlist",
+        "isWishlist": True,
+        "layout": 4,
+        "pageCount": max(1, (len(items) + 15) // 16),
+        "cardCount": len(items),
+        "placeholderCount": 0,
+        "sharePrices": wl["sharePrices"],
+        "cover": _wishlist_cover(items),
+    }
+
+
+def _detail_wishlist(wl: dict) -> dict:
+    items = wl["items"]
+    return {
+        "id": WISHLIST_ID,
+        "name": "Wishlist",
+        "isWishlist": True,
+        "layout": 4,
+        "pages": [],
+        "items": items,
+        "cardCount": len(items),
+        "placeholderCount": 0,
+        "goneCount": 0,
+        "sharePrices": wl["sharePrices"],
+        "cover": _wishlist_cover(items),
+        "generated": "",
+    }
+
+
 def list_shared_binders(viewer: auth.Principal, table, objects, directory) -> dict:
-    items = []
+    items: List[dict] = []
     for u in _active_friends(viewer, directory, table, include_self=True):
         sub = str(u["sub"])
         store = _store_of(table, sub)
         shared = _shared_binders_of(store)
         all_cards = _shared_all_cards(store)
-        if not shared and not all_cards:
+        wishlist = _shared_wishlist(store)
+        if not shared and not all_cards and not wishlist:
             continue
-        entries, by_key, by_pc, _, set_order, _ = _index_view(_parse_view(objects.get(keys.view(sub))))
         owner = {**_owner_info(u), "mine": sub == viewer.sub}
-        if all_cards:
-            items.append({**owner, **_summarize_all_cards(entries, set_order, all_cards["sharePrices"])})
-        for b in shared:
-            items.append({**owner, **_summarize(b, by_key, by_pc)})
-    items.sort(key=lambda x: (x["ownerName"].lower(), x["ownerEmail"].lower(), not x.get("isAllCards", False), x["name"].lower()))
+        if shared or all_cards:
+            entries, by_key, by_pc, _, set_order, _ = _index_view(_parse_view(objects.get(keys.view(sub))))
+            if all_cards:
+                items.append({**owner, **_summarize_all_cards(entries, set_order, all_cards["sharePrices"])})
+            for b in shared:
+                items.append({**owner, **_summarize(b, by_key, by_pc)})
+        if wishlist:
+            items.append({**owner, **_summarize_wishlist(wishlist)})
+    items.sort(key=lambda x: (
+        x["ownerName"].lower(),
+        x["ownerEmail"].lower(),
+        0 if x.get("isAllCards") else 1 if x.get("isWishlist") else 2,
+        x["name"].lower(),
+    ))
     return {"binders": items}
 
 
@@ -356,6 +457,11 @@ def get_shared_binder(viewer: auth.Principal, oid: str, bid: str, table, objects
     sub = str(friend["sub"])
     owner = {**_owner_info(friend), "mine": sub == viewer.sub}
     store = _store_of(table, sub)
+    if bid == WISHLIST_ID:
+        wishlist = _shared_wishlist(store)
+        if wishlist is None:
+            raise HttpError(404, "shared binder not found")
+        return {**owner, "binder": _detail_wishlist(wishlist)}
     if bid == ALL_CARDS_ID:
         all_cards = _shared_all_cards(store)
         if all_cards is None:

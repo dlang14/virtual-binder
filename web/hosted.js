@@ -295,6 +295,21 @@
       friendState.bound = true;
       window.VB.bindPager(v, function () { return friendState.at; }, function (at) { friendState.at = at; renderFriendBinder(); });
       v.addEventListener("click", function (ev) {
+        var wb = ev.target.closest("[data-fwish]");
+        if (wb && friendState.data && window.VB && window.VB.wishlist) {
+          var idx = +wb.getAttribute("data-fwish"), it = (friendState.data.binder.items || [])[idx];
+          if (!it) return;
+          var on = window.VB.wishlist.toggle(it);
+          wb.classList.toggle("wish-on", on);
+          wb.textContent = on ? "On wishlist ✓" : "+ Wishlist";
+          return;
+        }
+        var wz = ev.target.closest("[data-fwzoom]");
+        if (wz && friendState.data) {
+          var it2 = (friendState.data.binder.items || [])[+wz.getAttribute("data-fwzoom")];
+          if (it2) openFriendWishZoom(it2, friendState.data);
+          return;
+        }
         var pk = ev.target.closest(".vb-ro-slot.filled[data-fp]");
         if (!pk || !friendState.data) return;
         var pg = friendState.data.binder.pages[+pk.getAttribute("data-fp")];
@@ -321,7 +336,7 @@
       var target = "friends/" + b.ownerId + ":" + b.id;
       return '<a class="bcover" href="#' + esc(target) + '" data-go="' + esc(target) + '" style="--bc:' + color + '">' +
         '<span class="cv3d"><span class="cv-spine"></span>' + (thumb ? '<span class="cv-card"><img loading="lazy" src="' + esc(thumb) + '" alt=""></span>' : '<span class="cv-blank">' + esc(b.name) + "</span>") +
-        '<span class="cv-tag" title="Read-only shared binder">Read-only</span></span>' +
+        '<span class="cv-tag" title="' + (b.isWishlist ? "Read-only shared wishlist" : "Read-only shared binder") + '">' + (b.isWishlist ? "Wishlist" : "Read-only") + '</span></span>' +
         '<span class="cv-name">' + esc(b.name) + '</span><span class="cv-line">' + esc(line) + '</span><span class="cv-bar"><i style="width:' + pct + '%"></i></span></a>';
     }).join("") + "</div>";
   }
@@ -390,9 +405,123 @@
       VB.imgTag(c.images, { alt: c.name, art: c.images && c.images.length ? art : null, fbHtml: VB.placeholder(c.name, c.console, c.number) }) +
       (showPrices && c.unitCents != null ? '<span class="vprice">' + VB.money(c.unitCents) + "</span>" : "") + (c.qty > 1 ? '<span class="vqty">×' + c.qty + "</span>" : "") + "</div>";
   }
+  var friendFx = { rate: 1.08, fallback: true }, friendWishSeq = 0;
+  function friendWishCardHTML(it, idx, showPrices) {
+    var VB = window.VB, W = VB.wishlist;
+    var rec = showPrices && W ? W.cachedPrice(it.id) : null;
+    var fmt = showPrices && W && rec && rec.price ? W.formatUsdPrice(rec.price, friendFx) : null;
+    var pid = it.tcgplayerId || (rec && rec.pid) || "";
+    var buyUrl = W ? W.tcgplayerUrl(it, pid) : "https://www.tcgplayer.com/search/pokemon/product?q=" + encodeURIComponent(it.name);
+    var src = it.image || (rec && rec.image) || "";
+    var img = src ? '<img loading="lazy" decoding="async" referrerpolicy="no-referrer" src="' + esc(src) + '" alt="' + esc(it.name) + '">' : '<div class="noimg">' + VB.placeholder(it.name, it.setName, it.number) + "</div>";
+    var on = W && W.has(it.id);
+    var pHtml = !showPrices ? ""
+      : !rec ? '<div class="cp none">Loading price…</div>'
+      : fmt ? '<div class="cp" title="' + esc(fmt.title) + '">' + esc(fmt.text) + ' <span class="src">' + esc(fmt.source) + "</span></div>"
+      : '<div class="cp none">—</div>';
+    return '<div class="ccard wcard">' +
+      '<div class="cimg" data-fwzoom="' + idx + '" title="Click for details">' + img + "</div>" +
+      '<div class="cn" title="' + esc(it.name) + '">' + esc(it.name) + "</div>" +
+      '<div class="cs">' + esc(it.setName || it.setId || "Unknown set") + (it.number ? " · #" + esc(it.number) : "") +
+      (it.printing ? ' · <span class="wpr">' + esc(it.printing) + "</span>" : "") + "</div>" +
+      pHtml +
+      '<div class="cl wact"><a href="' + esc(buyUrl) + '" target="_blank" rel="noopener noreferrer">TCGplayer ↗</a>' +
+      (W ? '<button type="button" class="link' + (on ? " wish-on" : "") + '" data-fwish="' + idx + '">' + (on ? "On wishlist ✓" : "+ Wishlist") + "</button>" : "") +
+      "</div></div>";
+  }
+  function friendWishSub(items, showPrices, who, mine) {
+    var VB = window.VB, W = VB.wishlist;
+    var base = "Shared by " + (mine ? "you" : who) + " · " + items.length + " card" + (items.length === 1 ? "" : "s");
+    if (!showPrices || !items.length || !W) return base;
+    var sum = 0, priced = 0, loading = 0;
+    items.forEach(function (it) {
+      var rec = W.cachedPrice(it.id);
+      if (!rec) { loading++; return; }
+      var fmt = rec.price ? W.formatUsdPrice(rec.price, friendFx) : null;
+      if (fmt) { sum += fmt.usdCents; priced++; }
+    });
+    if (loading) return base + " · Loading prices…";
+    if (priced) return base + " · Est. " + VB.money(sum) + " USD (TCGdex market)";
+    return base;
+  }
+  function renderFriendWishlist(v, data) {
+    var VB = window.VB, W = VB.wishlist, b = data.binder, items = b.items || [];
+    var showPrices = !!b.sharePrices, color = "#C2185B";
+    var thumb = b.cover && b.cover[0] ? (b.cover[0].thumb || b.cover[0].img) : "";
+    var who = data.ownerEmail && data.ownerEmail !== data.ownerName ? data.ownerName + " (" + data.ownerEmail + ")" : data.ownerName;
+    v.innerHTML = '<nav class="crumb"><a href="#friends" data-go="friends">Friends</a><span>/</span><span>' + (data.mine ? "Your shared binders" : esc(data.ownerName)) + "</span><span>/</span><b>Wishlist</b></nav>" +
+      '<div class="bhead"><div class="bh-l"><span class="bthumb wthumb" style="--bc:' + color + '">' +
+      (thumb ? '<img src="' + esc(thumb) + '" alt="">' : (W ? '<span class="wthumb-ic">' + W.heartSvg(true) + "</span>" : "")) + "</span>" +
+      '<div><h1 class="title">Wishlist <span class="vb-ro-badge">Read-only</span></h1><p class="subl" id="fwishSub">' + esc(friendWishSub(items, showPrices, who, data.mine)) + "</p></div></div>" +
+      '<div class="bh-r"><button type="button" class="btn" data-go="friends">All shared binders</button></div></div>' +
+      (items.length
+        ? '<div class="cgrid wgrid" id="fwishGrid">' + items.map(function (it, i) { return friendWishCardHTML(it, i, showPrices); }).join("") + "</div>"
+        : '<div class="bempty"><h2>Wishlist is empty</h2><p>' + (data.mine ? "Your" : esc(data.ownerName) + "’s") + " wishlist has no cards yet.</p></div>");
+    if (showPrices && items.length && W) {
+      var seq = ++friendWishSeq;
+      W.getEurUsdRate().then(function (fx) {
+        if (seq !== friendWishSeq) return;
+        friendFx = fx;
+        var need = items.filter(function (it) { return !W.cachedPrice(it.id); });
+        if (!need.length) {
+          var s = $("fwishSub"), g = $("fwishGrid");
+          if (s) s.textContent = friendWishSub(items, showPrices, who, data.mine);
+          if (g) g.innerHTML = items.map(function (it, i) { return friendWishCardHTML(it, i, showPrices); }).join("");
+          return;
+        }
+        var i = 0, workers = [];
+        for (var k = 0; k < Math.min(6, need.length); k++) {
+          workers.push((function next() {
+            if (i >= need.length || seq !== friendWishSeq) return Promise.resolve();
+            var it = need[i++];
+            return W.fetchCardPrice(it.id).then(function () {
+              if (seq !== friendWishSeq) return;
+              var s = $("fwishSub"), g = $("fwishGrid");
+              if (s) s.textContent = friendWishSub(items, showPrices, who, data.mine);
+              if (g) g.innerHTML = items.map(function (it2, idx) { return friendWishCardHTML(it2, idx, showPrices); }).join("");
+              return next();
+            });
+          })());
+        }
+        return Promise.all(workers);
+      });
+    }
+  }
+  function openFriendWishZoom(it, data) {
+    var VB = window.VB, W = VB.wishlist, showPrices = !!(data.binder && data.binder.sharePrices);
+    var rec = showPrices && W ? W.cachedPrice(it.id) : null;
+    var src = it.image || (rec && rec.image) || "";
+    VB.setZoomImg(src ? [{ img: src.replace("/low.webp", "/high.webp"), thumb: src, source: "db" }] : [], null);
+    var fmt = showPrices && W && rec && rec.price ? W.formatUsdPrice(rec.price, friendFx) : null;
+    var pid = it.tcgplayerId || (rec && rec.pid) || "";
+    var buyUrl = W ? W.tcgplayerUrl(it, pid) : "https://www.tcgplayer.com/search/pokemon/product?q=" + encodeURIComponent(it.name);
+    var on = W && W.has(it.id);
+    $("zoomInfo").innerHTML = "<h3>" + esc(it.name) + (it.printing ? ' <span class="var">· ' + esc(it.printing) + "</span>" : "") + "</h3>" +
+      "<div>" + esc(it.setName || it.setId || "Unknown set") + (it.number ? " · #" + esc(it.number) : "") + " · Wishlist (NM)</div>" +
+      "<dl>" + (showPrices ? "<dt>Market price</dt><dd>" + (fmt ? esc(fmt.text) + " · " + esc(fmt.source) : "No TCGdex price available") + "</dd>" : "") +
+      "<dt>Owner</dt><dd>" + (data.mine ? "You" : esc(data.ownerName)) + " (read-only)</dd></dl>" +
+      '<div class="zact">' + (W ? '<button type="button" class="btn' + (on ? " wish-on" : " primary") + '" data-friend-wish="1">' + (on ? "On your wishlist ✓ (Remove)" : "+ Add to your wishlist") + "</button>" : "") +
+      '<a class="btn" href="' + esc(buyUrl) + '" target="_blank" rel="noopener noreferrer">Buy on TCGplayer ↗</a></div>';
+    friendZoomWish = it;
+    $("zoom").hidden = false;
+  }
+  var friendZoomWish = null;
+  $("zoomInfo").addEventListener("click", function (ev) {
+    var b = ev.target.closest("[data-friend-wish]");
+    if (!b || !friendZoomWish || !window.VB || !window.VB.wishlist) return;
+    ev.stopPropagation();
+    var on = window.VB.wishlist.toggle(friendZoomWish);
+    b.classList.toggle("wish-on", on);
+    b.classList.toggle("primary", !on);
+    b.textContent = on ? "On your wishlist ✓ (Remove)" : "+ Add to your wishlist";
+    if (friendState.data && friendState.data.binder && friendState.data.binder.isWishlist && $("friendsView") && !$("friendsView").hidden) {
+      renderFriendWishlist($("friendsView"), friendState.data);
+    }
+  });
   function renderFriendBinder() {
     var v = $("friendsView"), data = friendState.data;
     if (!v || !data) return;
+    if (data.binder && data.binder.isWishlist) { renderFriendWishlist(v, data); return; }
     var VB = window.VB, b = data.binder, n = b.layout === 4 ? 4 : 3, color = VB.colorFor(data.ownerId + ":" + b.id);
     friendState.at = VB.clampAt(friendState.at, b.pages.length);
     var showPrices = !!(b.sharePrices && b.valueCents != null);
@@ -414,12 +543,20 @@
     var showPrices = !!(data.binder && data.binder.sharePrices && c.unitCents != null);
     VB.setZoomImg(c.images, art);
     var chips = [VB.gradeChip(c), showPrices ? VB.priceChips([c]) : ""].filter(Boolean).join("");
+    var W = VB.wishlist, img0 = c.images && c.images[0] ? (c.images[0].thumb || c.images[0].img) : "";
+    friendZoomWish = c.cardId ? { id: c.cardId, name: c.name, setId: c.setId || "", setName: c.setName || "", number: c.number || "", image: img0, printing: c.variant || "", tcgplayerId: "" } : null;
+    var onWish = W && friendZoomWish && W.has(friendZoomWish.id);
+    var buyUrl = W ? W.tcgplayerUrl(friendZoomWish || { name: c.name, number: c.number }) : "https://www.tcgplayer.com/search/pokemon/product?q=" + encodeURIComponent(c.name + " " + (c.number || ""));
     $("zoomInfo").innerHTML = "<h3>" + esc(c.name) + (c.variant ? ' <span class="var">· ' + esc(c.variant) + "</span>" : "") + "</h3>" +
       "<div>" + esc(c.setName) + (c.number ? " · #" + esc(c.number) : "") + (c.rarity ? " · " + esc(c.rarity) : "") + "</div>" +
       (chips ? '<div class="zchips">' + chips + "</div>" : "") +
       "<dl>" + (showPrices ? "<dt>Price</dt><dd>" + (c.price ? VB.priceDetail([c]) : VB.money(c.unitCents)) + "</dd>" : "") +
       "<dt>Copies</dt><dd>" + esc(c.qty) + (showPrices && c.qty > 1 && c.valueCents != null ? " (" + VB.money(c.valueCents) + " total)" : "") + "</dd>" +
-      "<dt>Owner</dt><dd>" + (data.mine ? "You" : esc(data.ownerName)) + " (read-only)</dd></dl>";
+      "<dt>Owner</dt><dd>" + (data.mine ? "You" : esc(data.ownerName)) + " (read-only)</dd></dl>" +
+      '<div class="zact">' + (W && friendZoomWish
+        ? '<button type="button" class="btn' + (onWish ? " wish-on" : " primary") + '" data-friend-wish="1">' + (onWish ? "On your wishlist ✓ (Remove)" : "+ Add to your wishlist") + "</button>"
+        : '<button type="button" class="btn" data-wish-search="' + esc(c.name) + '">Search &amp; add to wishlist</button>') +
+      '<a class="btn" href="' + esc(buyUrl) + '" target="_blank" rel="noopener noreferrer">Buy on TCGplayer ↗</a></div>';
     $("zoom").hidden = false;
   }
 

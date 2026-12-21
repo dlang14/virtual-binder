@@ -112,11 +112,22 @@
     return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] - y[1] || String(a.n).localeCompare(String(b.n), undefined, { numeric: true });
   }
   var canAdd = function () { return !!(VB.manage && VB.manage.up && VB.manage.up() && VB.manage.quickAdd); };
+  var lastCards = {};
+  function cardImgUrl(c) {
+    if (c.alt && /^https:\/\//.test(c.alt)) return c.alt;
+    var base = typeof c.img === "string" ? c.img.replace(/\/(low|high)\.(webp|png|jpg)$/, "") : "";
+    return /^https:\/\//.test(base) ? base + "/low.webp" : "";
+  }
   function cardHTML(c, d, ownedIdx) {
     var extra = added[c.id] || 0, own = ownedIdx && (ownedIdx.length || extra), add = canAdd();
     var img = imgHTML(c, d);
+    lastCards[c.id] = { id: c.id, name: c.name, setId: d.id, setName: d.name, number: c.n, image: cardImgUrl(c), tcgplayerId: (c.price && c.price.pid) ? String(c.price.pid) : "" };
     var plus = add ? '<button type="button" class="cadd" data-quick="' + esc(c.id) + '" aria-label="' + (own ? "Add another copy of " : "Add ") + esc(c.name) + " #" + esc(c.n) + (own ? "" : " to your collection") + '" title="' + (own ? "Add another copy" : "Add to your collection") + '">' + PLUS + "</button>" : "";
-    return '<div class="ccard' + (own ? " own" : add ? " addable" : "") + '"><div class="cimg"' + (add && !own ? ' data-quick="' + esc(c.id) + '"' : "") + ">" + img + "</div>" + plus +
+    var wish = (!own && VB.wishlist) ? (function () {
+      var on = VB.wishlist.has(c.id);
+      return '<button type="button" class="cwish' + (on ? " on" : "") + (add ? "" : " solo") + '" data-wish="' + esc(c.id) + '" aria-pressed="' + on + '" aria-label="' + (on ? "Remove " + esc(c.name) + " from wishlist" : "Add " + esc(c.name) + " to wishlist") + '" title="' + (on ? "On wishlist — click to remove" : "Add to wishlist") + '">' + VB.wishlist.heartSvg(on) + "</button>";
+    })() : "";
+    return '<div class="ccard' + (own ? " own" : add ? " addable" : "") + '"><div class="cimg"' + (add && !own ? ' data-quick="' + esc(c.id) + '"' : "") + ">" + img + "</div>" + wish + plus +
       '<div class="cn" title="' + esc(c.name) + '">' + esc(c.name) + '</div><div class="cs">#' + esc(c.n) + (d.official ? "/" + d.official : "") + (c.rarity ? " · " + esc(c.rarity) : "") + "</div>" +
       (own ? '<div class="cp mine" title="Your value for all the copies you own, priced at each copy’s condition as in the binder">You own ' + (ownedIdx.reduce(function (a, i) { return a + D.entries[i].qty; }, 0) + extra) + " - " + (ownedIdx.length ? money(ownedIdx.reduce(function (a, i) { return a + D.entries[i].valueCents; }, 0)) + (extra ? " + " : "") : "") + (extra ? "new, price pending" : "") + "</div>"
         : '<div class="cp' + (c.price ? "" : " none") + '" title="' + esc(priceTitle(c.price)) + '">' + priceTxt(c.price) + (c.price ? ' <span class="src">' + (c.price.cur === "USD" ? "TCGplayer mkt" : esc(c.price.src) + ", EUR") + "</span>" : "") + "</div>") +
@@ -203,6 +214,18 @@
     if (ev.key === "Enter") { var first = v.querySelector(".opts .opt"); if (first) select(first.getAttribute("data-set")); }
   });
   v.addEventListener("click", function (ev) {
+    var wb = ev.target.closest("[data-wish]");
+    if (wb && VB.wishlist) {
+      var cid = wb.getAttribute("data-wish"), meta = lastCards[cid];
+      if (!meta) return;
+      var on = VB.wishlist.toggle(meta);
+      wb.classList.toggle("on", on);
+      wb.setAttribute("aria-pressed", on);
+      wb.setAttribute("aria-label", on ? "Remove " + meta.name + " from wishlist" : "Add " + meta.name + " to wishlist");
+      wb.title = on ? "On wishlist — click to remove" : "Add to wishlist";
+      wb.innerHTML = VB.wishlist.heartSvg(on);
+      return;
+    }
     var q = ev.target.closest("[data-quick]");
     if (q && !ev.target.closest("a") && canAdd()) { quick(q.getAttribute("data-quick"), q.matches("button") ? q : q.querySelector(".cadd")); return; }
     var o = ev.target.closest("[data-set]"); if (o) { select(o.getAttribute("data-set")); return; }

@@ -429,3 +429,29 @@ html .content > main{padding-left:0;padding-right:0}
   .rtile{width:92px}
   .vt .bn,.vt td.muted{display:none}
 }
+
+/* Wishlist binder & add-to-wishlist controls */
+.ccard .cwish{position:absolute;top:14px;right:48px;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:rgba(255,255,255,.92);color:#C2185B;display:flex;align-items:center;justify-content:center;line-height:1;cursor:pointer;box-shadow:0 2px 8px rgba(22,24,29,.28)}
+.ccard .cwish.solo{right:14px}
+.ccard .cwish:hover{background:#fff;transform:scale(1.08)}
+.ccard .cwish.on{background:#C2185B;color:#fff}
+.ccard .cwish:focus-visible{outline:3px solid #fff;outline-offset:1px;box-shadow:0 0 0 5px #C2185B}
+.ccard .cwish svg{width:14px;height:14px;display:block}
+@media(hover:none){.ccard .cwish{width:36px;height:36px;right:56px}.ccard .cwish.solo{right:14px}.ccard .cwish svg{width:18px;height:18px}}
+.wgrid .wcard{border-style:solid;border:1px solid #E5E7EB;background:#fff}
+.wgrid .wcard .cimg{opacity:1;cursor:pointer}
+.wgrid .wcard .cimg img{filter:none}
+.wcard .wrm{position:absolute;top:12px;right:12px;width:26px;height:26px;padding:0;border:0;border-radius:50%;background:rgba(22,24,29,.65);color:#fff;font:700 16px/1 var(--font);display:flex;align-items:center;justify-content:center;cursor:pointer}
+.wcard .wrm:hover{background:#b3261e}
+.wcard .wpr{font-weight:600;color:var(--ink-2)}
+.wcard .wact{justify-content:space-between;align-items:center;margin-top:6px}
+.wcard .wact a{color:var(--blue);font-weight:600;text-decoration:none}
+.wcard .wact a:hover{text-decoration:underline}
+.wthumb-ic{display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:#fff}
+.wthumb-ic svg{width:26px;height:26px}
+.add-head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px}
+.add-dest{flex:none}
+.add-ctl button.wish-on,.btn.wish-on{background:#C2185B;border-color:#C2185B;color:#fff}
+.zact{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.zact a.btn{text-decoration:none;display:inline-flex;align-items:center}
+.vslot.miss.dex[data-find]{cursor:pointer}

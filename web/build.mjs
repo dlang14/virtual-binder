@@ -27,7 +27,7 @@ const csp = [
   `script-src 'self' ${inline.join(" ")} ${dataHosts.join(" ")}`.trim(),
   "style-src 'self' 'unsafe-inline'",   // the app sets inline style attributes (progress bars, colours)
   "img-src 'self' https: data:",        // card images come from several card-database CDNs
-  `connect-src 'self' ${new URL(cognito).origin} https://api.tcgdex.net`,
+  `connect-src 'self' ${new URL(cognito).origin} https://api.tcgdex.net https://api.frankfurter.app`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",

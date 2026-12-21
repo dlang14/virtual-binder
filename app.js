@@ -291,17 +291,47 @@
     if (o.sel) { bstate.sel = o.sel; bstate.jump = true; }
     showTab("sets", id, true, true);
   }
+  var zoomWishItem = null;
+  function wishBtnHTML(item) {
+    var W = window.VB && window.VB.wishlist;
+    if (!W || !item || !item.id) return "";
+    var on = W.has(item.id);
+    return '<button type="button" class="btn' + (on ? " wish-on" : " primary") + '" data-wish-toggle="1">' +
+      (on ? "On wishlist ✓ (Remove)" : "+ Add to wishlist") + "</button>";
+  }
   // A gray slot: the card's picture and, when TCGdex knows this card id, its market price.
   function missingPopup(s, i) {
-    var c = s.completeList[i];
+    var c = s.completeList[i], W = window.VB && window.VB.wishlist;
+    zoomWishItem = { id: c.id, name: c.name, setId: s.dexId || "", setName: s.name, number: c.number, image: c.thumb || "", tcgplayerId: "" };
     setZoomImg(c.thumb ? [{ img: c.thumb, thumb: c.thumb, source: "db" }] : [], null);
+    var buyUrl = W ? W.tcgplayerUrl(zoomWishItem) : "https://www.tcgplayer.com/search/pokemon/product?q=" + encodeURIComponent(c.name + " " + c.number);
     $("zoomInfo").innerHTML = "<h3>" + esc(c.name) + "</h3><div>" + esc(s.name) + " · #" + esc(c.number) + " · not in your collection</div><dl><dt>Market price</dt><dd id=\"missPrice\">Looking it up on TCGdex…</dd></dl>" +
+      '<div class="zact">' + wishBtnHTML(zoomWishItem) + '<a class="btn" id="missBuy" href="' + esc(buyUrl) + '" target="_blank" rel="noopener noreferrer">Buy on TCGplayer ↗</a></div>' +
       '<div class="hint">Set completion lists every missing card in a set with its price.</div>';
     $("zoom").hidden = false;
-    fetch("https://api.tcgdex.net/v2/en/cards/" + encodeURIComponent(c.id)).then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }).then(function (j) {
+    var fxP = W ? W.getEurUsdRate() : Promise.resolve({ rate: 1.08, fallback: true });
+    Promise.all([
+      fxP,
+      fetch("https://api.tcgdex.net/v2/en/cards/" + encodeURIComponent(c.id)).then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+    ]).then(function (res) {
+      var fx = res[0], j = res[1];
       var pp = window.VB.completion && window.VB.completion.pickPrice(j.pricing), el = $("missPrice"); if (!el) return;
-      el.innerHTML = pp ? (pp.cur === "USD" ? money(pp.c) : "€" + (pp.c / 100).toFixed(2)) + " · " + esc(pp.src) + (pp.upd ? " · " + esc(pp.upd) : "") : "TCGdex has no price for this card.";
+      if (pp && pp.pid) {
+        if (zoomWishItem && zoomWishItem.id === c.id) zoomWishItem.tcgplayerId = String(pp.pid);
+        var buy = $("missBuy"); if (buy && W) buy.href = W.tcgplayerUrl(zoomWishItem, pp.pid);
+      }
+      if (!pp) { el.textContent = "TCGdex has no price for this card."; return; }
+      var fmt = W ? W.formatUsdPrice(pp, fx) : null;
+      el.textContent = fmt ? fmt.text + " · " + fmt.source + (pp.upd ? " · " + pp.upd : "") : (pp.cur === "USD" ? money(pp.c) : "€" + (pp.c / 100).toFixed(2)) + " · " + pp.src + (pp.upd ? " · " + pp.upd : "");
     }).catch(function () { var el = $("missPrice"); if (el) el.textContent = "TCGdex doesn't list this card id (" + c.id + "), so no price here."; });
+  }
+  function missingDexPopup(k) {
+    zoomWishItem = null;
+    setZoomImg([], k.art);
+    $("zoomInfo").innerHTML = "<h3>" + pad3(k.dex) + " " + esc(k.name) + "</h3><div>Not in your collection yet</div>" +
+      '<div class="zact"><button type="button" class="btn primary" data-wish-search="' + esc(k.name) + '">Search &amp; add to wishlist</button></div>' +
+      '<div class="hint">Opens Add cards pre-set to Wishlist so you can pick the exact print you want.</div>';
+    $("zoom").hidden = false;
   }
   var bview = $("binder");
   bview.addEventListener("click", function (ev) {
@@ -385,7 +415,7 @@
   function slotHTML(k, sub) {
     var dexNo = pad3(k.dex), subTag = sub ? '<span class="vsubreg">' + esc(sub) + "</span>" : "";
     if (!k.cards.length) {
-      return '<div class="vslot miss dex" data-find="' + k.dex + '" title="' + esc(dexNo + " " + k.name + " · not owned") + '"><img class="sil" loading="lazy" src="' + esc(k.art) + '" alt="">' +
+      return '<div class="vslot miss dex" role="button" tabindex="0" data-find="' + k.dex + '" title="' + esc(dexNo + " " + k.name + " · not owned · click to add to wishlist") + '"><img class="sil" loading="lazy" src="' + esc(k.art) + '" alt="">' +
         '<span class="mno">' + dexNo + '</span><span class="mnm">' + esc(k.name) + "</span>" + subTag + "</div>";
     }
     var r = resolve(k), e = D.entries[r.idx], others = k.cards.length - 1;
@@ -487,6 +517,25 @@
     $("zoom").hidden = false;
   }
   $("zoomInfo").addEventListener("click", function (ev) {
+    if (ev.target.closest("a")) { ev.stopPropagation(); return; }
+    var wt = ev.target.closest("[data-wish-toggle]");
+    if (wt && zoomWishItem && window.VB && window.VB.wishlist) {
+      ev.stopPropagation();
+      var on = window.VB.wishlist.toggle(zoomWishItem);
+      wt.classList.toggle("wish-on", on);
+      wt.classList.toggle("primary", !on);
+      wt.textContent = on ? "On wishlist ✓ (Remove)" : "+ Add to wishlist";
+      return;
+    }
+    var ws = ev.target.closest("[data-wish-search]");
+    if (ws) {
+      ev.stopPropagation();
+      var nm = ws.getAttribute("data-wish-search");
+      $("zoom").hidden = true;
+      if (window.VB && window.VB.manage && window.VB.manage.openAdd) window.VB.manage.openAdd("wishlist", nm);
+      else showTab("add", null, true, true);
+      return;
+    }
     if (!ev.target.closest(".swap")) return;
     ev.stopPropagation(); // keep the swap panel open
     var u = ev.target.closest("[data-use]"), rs = ev.target.closest("[data-reset]");
@@ -507,6 +556,8 @@
       } else $("picksFile").click();
       return;
     }
+    var miss = ev.target.closest(".vslot.miss.dex[data-find]");
+    if (miss) { var mk = DEX[+miss.getAttribute("data-find") - 1]; if (mk) missingDexPopup(mk); return; }
     var el = ev.target.closest(".kslot[data-dex]"); if (!el) return;
     var dex = +el.getAttribute("data-dex"), cyc = ev.target.closest("[data-cycle]");
     if (cyc) {
