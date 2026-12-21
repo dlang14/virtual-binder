@@ -318,7 +318,7 @@ class Printings(Base):
         opts = card(variant("holo", 2, subtype="unlimited"), variant("holo", 3, stamp=["1st-edition"], subtype="shadowless"),
                     variant("holo", 4, stamp=["1st-edition"]), variant("holo", 5, subtype="shadowless"),
                     variant("holo", 6, stamp=["staff"]), variant("holo", 8, size="jumbo"))
-        self.assertEqual([(o.key, o.tag, o.tcgplayer_id) for o in opts], [("holo", "Holo", "2"), ("1st-holo", "1st Edition", "3")])
+        self.assertEqual([(o.key, o.tag, o.tcgplayer_id) for o in opts], [("holo", "Holo", "2"), ("shadowless-holo", "Shadowless", "5"), ("1st-holo", "1st Edition", "3")])
         self.assertEqual(card(variant("normal", 1), variant("holo", 2))[0].tag, "Normal")   # both exist: the tag says which
         only = card(variant("holo"))                 # no id on the variant, one printing: the card's own id
         self.assertEqual((only[0].tag, only[0].tcgplayer_id), ("Holo", "7"))

@@ -73,7 +73,7 @@ def problems(row: dict, product: Optional[str], product_set: Optional[str], prod
         out.append(f"number {product_number} is not #{row.get('number')}")
     if product_set and row.get("console") and set_score([row["console"]], product_set) == 0:
         out.append(f"set '{product_set}' is not '{row['console']}'")
-    missing = marks_in(row.get("product")) - marks_in(product) - marks_in(printing) - {"promo"}
+    missing = marks_in(row.get("product")) - marks_in(product) - marks_in(printing) - marks_in(product_set) - {"promo"}
     if product and missing:
         out.append(f"the export says {', '.join(sorted(missing))}; '{product}' doesn't")
     pc = row.get("pcUnitCents") or 0
