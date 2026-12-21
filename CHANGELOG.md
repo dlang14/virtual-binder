@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Pricing: an optional `JUSTTCG_BACKUP_API_KEY` takes over for the rest of a build once `JUSTTCG_API_KEY` is rejected (401/403) or out of daily or monthly requests; hosted reads it from the optional `justtcg-backup-api-key` secret.
+- Admin: the JustTCG usage panel shows the primary and backup keys' quotas side by side, and **Check now** checks both (one failing doesn't stop the other). Builds record each key's own quota and requests, so a mid-run failover keeps both; existing `quota.json` files read as the primary. The API Lambda now gets the backup secret too (`sst deploy`).
 - Pricing: cards TCGdex has no TCGplayer id for (30th Celebration, some promos) are found by a JustTCG search on the existing key; the id is saved like TCGdex's. PkmnPrices is now only a deprecated last try. New --max-justtcg-searches flag (default 10, counted in the JustTCG request budget).
 - Fix: a product with none of the card's printing (Base Set Machamp [Holo] on the 1st Edition-only product) is swapped for the one that has it, via the same search.
 - A rejected (401/403) JustTCG or PkmnPrices key is now warned about once per build, and the hosted builder logs it.

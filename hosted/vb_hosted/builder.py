@@ -190,7 +190,7 @@ class Builder:
                 with open(path, encoding="utf-8") as f:
                     u = json.load(f)
                 Usage(self.objects, self.clock).record(sub, trigger, int(u.get("requests") or 0), int(u.get("cards") or 0),
-                                                       u.get("quota") or {}, u.get("at"))
+                                                       u.get("quota") or {}, u.get("at"), u.get("backup"))
         except Exception:
             traceback.print_exc()
 

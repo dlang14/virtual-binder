@@ -849,9 +849,14 @@ def price_rows(entries, pools, args):
     return cov
 
 def write_usage(path, provider):
-    """What this build spent on JustTCG, for the hosted usage log. Never holds the key."""
+    """What this build spent on JustTCG, for the hosted usage log: totals, the primary key's last quota, and the backup key's
+    requests, cards and quota when a failover used it. Never holds a key."""
+    keys = provider.key_usage() if hasattr(provider, "key_usage") else \
+        ({"primary": {"quota": dict(provider.quota)}} if provider else {})
     out = {"requests": provider.requests_made if provider else 0, "cards": provider.cards_sent if provider else 0,
-           "quota": dict(provider.quota) if provider else {}, "at": int(time.time())}
+           "quota": keys.get("primary", {}).get("quota", {}), "at": int(time.time())}
+    if "backup" in keys:
+        out["backup"] = keys["backup"]
     with open(path, "w", encoding="utf-8") as f:
         json.dump(out, f)
 

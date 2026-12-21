@@ -142,7 +142,12 @@ export default $config({
       memory: "512 MB",
       timeout: "29 seconds",
       copyFiles: scripts,
-      environment: { ...shared, BUILDER_FUNCTION: builder.name, JUSTTCG_SECRET_ARN: justtcgSecretArn },
+      environment: {
+        ...shared,
+        BUILDER_FUNCTION: builder.name,
+        JUSTTCG_SECRET_ARN: justtcgSecretArn,
+        ...(justtcgBackupSecretArn ? { JUSTTCG_BACKUP_SECRET_ARN: justtcgBackupSecretArn } : {}),
+      },
       permissions: [
         tableAccess,
         listBucket,
@@ -156,8 +161,8 @@ export default $config({
             $interpolate`${bucketArn}/shared/justtcg/*`,
           ],
         },
-        // Admin "check now": one light JustTCG call for the usage panel.
-        { actions: ["secretsmanager:GetSecretValue"], resources: [justtcgSecretArn] },
+        // Admin "check now": one light JustTCG call per key for the usage panel.
+        { actions: ["secretsmanager:GetSecretValue"], resources: [justtcgSecretArn, ...(justtcgBackupSecretArn ? [justtcgBackupSecretArn] : [])] },
         { actions: ["lambda:InvokeFunction"], resources: [builder.arn] },
         {
           actions: [

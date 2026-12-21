@@ -95,3 +95,7 @@ img { max-width: 100%; }
 .vb-table th, .vb-table td { padding: 4px 8px; border-bottom: 1px solid rgba(var(--fg-rgb), .1); text-align: left; white-space: nowrap; }
 .vb-table .r { text-align: right; font-variant-numeric: tabular-nums; }
 .vb-table .vb-total td { font-weight: 600; }
+.vb-keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.vb-key { border: 1px solid rgba(var(--fg-rgb), .1); border-radius: 8px; padding: 4px 12px 8px; }
+.vb-key h3 { margin: 8px 0; font-size: 15px; }
+.vb-badge.warn { background: #b3261e; color: #fff; }

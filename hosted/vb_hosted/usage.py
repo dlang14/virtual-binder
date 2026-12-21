@@ -1,10 +1,15 @@
-"""JustTCG usage under the app's one key: the latest quota JustTCG reported, and a log of every request the app made.
+"""JustTCG usage under the app's keys (primary and optional backup): the latest quota JustTCG reported for each, and a log of every
+request the app made.
 
-shared/justtcg/quota.json         {"quota": <JustTCG _metadata>, "at": epoch}: newest report wins
-shared/justtcg/runs/<YYYY-MM>.json {"runs": [{sub, trigger, requests, cards, at, daily, monthly}]}: one per build or check
-                                   that sent requests; daily / monthly are JustTCG's used counters after it (UTC month file)
+shared/justtcg/quota.json         {"quota": <JustTCG _metadata>, "at": epoch, "backup": {"quota", "at"}}: the primary key's report at the
+                                   top level (the shape from before the backup key, so older files read as the primary), the backup's
+                                   under "backup"; newest report per key wins
+shared/justtcg/runs/<YYYY-MM>.json {"runs": [{sub, trigger, requests, cards, at, daily, monthly, backup?}]}: one per build or check
+                                   that sent requests (requests and cards cover both keys); daily / monthly are the primary key's used
+                                   counters after it, and backup {requests, cards, daily, monthly} is the share the backup key sent
+                                   (UTC month file)
 
-Reading either costs no JustTCG request. The key is never stored or returned.
+Reading either costs no JustTCG request. A key is never stored or returned.
 """
 from __future__ import annotations
 
@@ -15,6 +20,7 @@ from typing import Callable, Dict, Iterable, List, Optional
 from .storage import Conflict
 
 QUOTA = "shared/justtcg/quota.json"
+SLOTS = ("primary", "backup")
 TRIGGERS = ("manual", "nightly", "upload", "card-change", "image-fill", "check")
 TRIES = 6
 
@@ -41,23 +47,37 @@ class Usage:
         self.objects, self.clock = objects, clock
 
     # ---- writes ----
-    def record(self, sub: str, trigger: str, requests: int, cards: int, quota: Optional[dict], at: Optional[float] = None) -> None:
+    def record(self, sub: str, trigger: str, requests: int, cards: int, quota: Optional[dict], at: Optional[float] = None,
+               backup: Optional[dict] = None) -> None:
+        """requests / cards: everything the run sent, both keys. quota: the primary key's last report. backup: {requests?, cards?, quota?}
+        for the share the backup key sent, when it did."""
         at = int(at or self.clock())
-        quota = {k: v for k, v in (quota or {}).items() if isinstance(v, (int, str))}
+        quota, backup = _ints(quota), backup or {}
+        bquota, brequests = _ints(backup.get("quota")), int(backup.get("requests") or 0)
         if quota:
-            self._put_quota(quota, at)
+            self._put_quota("primary", quota, at)
+        if bquota:
+            self._put_quota("backup", bquota, at)
         if requests:
-            self._append(_month(at), {"sub": sub, "trigger": trigger if trigger in TRIGGERS else "manual", "requests": int(requests),
-                                      "cards": int(cards), "at": at, "daily": quota.get("apiDailyRequestsUsed"),
-                                      "monthly": quota.get("apiRequestsUsed")})
+            run = {"sub": sub, "trigger": trigger if trigger in TRIGGERS else "manual", "requests": int(requests),
+                   "cards": int(cards), "at": at, "daily": quota.get("apiDailyRequestsUsed"), "monthly": quota.get("apiRequestsUsed")}
+            if brequests:
+                run["backup"] = {"requests": brequests, "cards": int(backup.get("cards") or 0),
+                                 "daily": bquota.get("apiDailyRequestsUsed"), "monthly": bquota.get("apiRequestsUsed")}
+            self._append(_month(at), run)
 
-    def _put_quota(self, quota: dict, at: int) -> None:
+    def _put_quota(self, slot: str, quota: dict, at: int) -> None:
         for _ in range(TRIES):
             cur = self.objects.get(QUOTA)
-            if cur and (json.loads(cur.data).get("at") or 0) > at:
+            data = json.loads(cur.data) if cur else {}
+            if ((_slots(data).get(slot) or {}).get("at") or 0) > at:
                 return
+            if slot == "primary":
+                data.update(quota=quota, at=at)
+            else:
+                data["backup"] = {"quota": quota, "at": at}
             try:
-                self.objects.put(QUOTA, json.dumps({"quota": quota, "at": at}).encode(), "application/json",
+                self.objects.put(QUOTA, json.dumps(data).encode(), "application/json",
                                  if_match=cur.etag if cur else None, if_absent=cur is None)
                 return
             except Conflict:
@@ -78,19 +98,25 @@ class Usage:
         raise Conflict(key)
 
     # ---- reads ----
-    def quota(self) -> Optional[dict]:
+    def quota(self, slot: str = "primary") -> Optional[dict]:
+        """{"quota": <JustTCG _metadata>, "at": epoch} for one key, or None before it has reported."""
+        return self.quotas()[slot]
+
+    def quotas(self) -> Dict[str, Optional[dict]]:
         cur = self.objects.get(QUOTA)
-        return json.loads(cur.data) if cur else None
+        return _slots(json.loads(cur.data) if cur else {})
 
     def runs(self, month: str) -> List[dict]:
         cur = self.objects.get(runs_key(month))
         return json.loads(cur.data).get("runs", []) if cur else []
 
-    def report(self, users: Iterable[dict]) -> dict:
-        """Everything the admin panel shows. users: [{sub, email?, username?}] from the user pool."""
+    def report(self, users: Iterable[dict], backup_configured: Optional[bool] = None) -> dict:
+        """Everything the admin panel shows. users: [{sub, email?, username?}] from the user pool. backup_configured: whether a backup
+        key is set up (None: whether it has ever reported)."""
         now = self.clock()
         day, month = _day(now), _month(now)
-        snap = self.quota()
+        snaps = self.quotas()
+        snap, bsnap = snaps["primary"], snaps["backup"]
         runs = sorted(self.runs(_prev_month(month)) + self.runs(month), key=lambda r: r["at"])
         names = {u["sub"]: u.get("email") or u.get("username") or u["sub"] for u in users}
         per: Dict[str, dict] = {}
@@ -112,7 +138,35 @@ class Usage:
                 "nightly": {"today": sum(r["requests"] for r in nightly if _day(r["at"]) == day),
                             "month": sum(r["requests"] for r in nightly),
                             "last": {k: nightly[-1][k] for k in ("at", "requests", "cards")} if nightly else None},
-                "app": app, "reconcile": reconcile(runs, snap, day), "day": day, "month": month, "now": int(now)}
+                "app": app, "reconcile": reconcile(slot_runs(runs, "primary"), snap, day),
+                "backup": {"configured": bsnap is not None if backup_configured is None else bool(backup_configured),
+                           "quota": _quota_view(bsnap, day), "reconcile": reconcile(slot_runs(runs, "backup"), bsnap, day)}, "day": day, "month": month, "now": int(now)}
+
+
+def _ints(quota: Optional[dict]) -> dict:
+    return {k: v for k, v in (quota or {}).items() if isinstance(v, (int, str))}
+
+
+def _slots(data: dict) -> Dict[str, Optional[dict]]:
+    """quota.json -> {slot: {"quota", "at"} | None}. A file from before the backup key has only the top-level report: the primary's."""
+    primary = {"quota": data["quota"], "at": data.get("at") or 0} if isinstance(data.get("quota"), dict) else None
+    backup = data.get("backup")
+    return {"primary": primary, "backup": backup if isinstance(backup, dict) and isinstance(backup.get("quota"), dict) else None}
+
+
+def slot_runs(runs: List[dict], slot: str) -> List[dict]:
+    """The runs as one key saw them: its own requests and used counters (a run's top level is the primary's, minus what the backup sent)."""
+    out = []
+    for r in runs:
+        b = r.get("backup") or {}
+        if slot == "backup":
+            if b:
+                out.append({"at": r["at"], "requests": b.get("requests") or 0, "daily": b.get("daily"), "monthly": b.get("monthly")})
+        elif b:
+            out.append({**r, "requests": max(0, r["requests"] - (b.get("requests") or 0))})
+        else:
+            out.append(r)
+    return out
 
 
 def _blank(sub: str, name: str) -> dict:

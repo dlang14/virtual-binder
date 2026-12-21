@@ -25,6 +25,7 @@ FREE_PER_MINUTE = 9        # the free plan allows 10 a minute; one spare, until 
 RATE_TRIES = 3             # attempts at one request while the per-minute limit says 429
 WINDOW = 60.0
 PRIMARY_ENV, BACKUP_ENV = "JUSTTCG_API_KEY", "JUSTTCG_BACKUP_API_KEY"
+SLOTS = {PRIMARY_ENV: "primary", BACKUP_ENV: "backup"}   # key slot names in usage files and the admin page
 DAILY, MONTHLY = "DAILY_LIMIT_EXCEEDED", "REQUEST_LIMIT_EXCEEDED"   # 429 codes that won't clear within a minute
 SOURCE = "JustTCG (TCGplayer market)"
 
@@ -159,8 +160,25 @@ class JustTcgClient:
         self.cards_sent = 0              # (product, condition) pairs in those requests, once per batch
         self.max_searches, self.searches_made = max_searches, 0   # searches are requests too; this caps how many of them
         self._warn, self._rejected = warn, 0   # _rejected: the 401/403 the key got, once seen
-        self.quota: Dict[str, object] = {}   # last _metadata the API sent (plan, per-minute, daily and monthly counts)
+        self.quotas: Dict[str, Dict[str, object]] = {}   # slot -> last _metadata that key's answers carried; a failover keeps the old key's
+        self.slot_requests: Dict[str, int] = {}          # slot -> requests sent with that key (including ones answered 429)
+        self.slot_cards: Dict[str, int] = {}             # slot -> cards in the batches that key answered
         self._spent: Optional[str] = None    # why nothing more is sent, once the daily or monthly quota is gone
+
+    @property
+    def slot(self) -> str:
+        """The key in use: "primary" or "backup"."""
+        return SLOTS[self._keys[self._at][0]]
+
+    @property
+    def quota(self) -> Dict[str, object]:
+        """The key in use's last _metadata (plan, per-minute, daily and monthly counts); empty until it has answered."""
+        return self.quotas.get(self.slot, {})
+
+    def key_usage(self) -> Dict[str, dict]:
+        """{slot: {"requests", "cards", "quota"}} for each key that sent a request or reported a quota. Never holds a key."""
+        return {s: {"requests": self.slot_requests.get(s, 0), "cards": self.slot_cards.get(s, 0), "quota": dict(self.quotas.get(s, {}))}
+                for s in SLOTS.values() if self.slot_requests.get(s) or self.quotas.get(s)}
 
     def fetch(self, pairs: Iterable[Tuple[str, Condition]]) -> Dict[Tuple[str, Condition], object]:
         """{(product id, condition): ProductPrices | ProviderError}. Spends one request per batch of up to 20."""
@@ -174,6 +192,7 @@ class JustTcgClient:
                 self._sleep(self._pace)
             res = self._send([{"tcgplayerId": str(p), "condition": c.value} for p, c in chunk])
             self.cards_sent += len(chunk)
+            self.slot_cards[self.slot] = self.slot_cards.get(self.slot, 0) + len(chunk)
             if res.status != 200 or not isinstance(res.data, dict):
                 err = self._error(res)
                 for p in chunk:
@@ -209,7 +228,8 @@ class JustTcgClient:
         return [h for h in (parse_hit(c) for c in res.data.get("data") or [] if isinstance(c, dict)) if h]
 
     def _note_quota(self, data: dict) -> None:
-        self.quota = dict(data.get("_metadata") or {})
+        if data.get("_metadata"):
+            self.quotas[self.slot] = dict(data["_metadata"])
         rate = self.quota.get("apiRateLimit")
         if isinstance(rate, int) and rate > 0:
             self._limiter.limit = _headroom(rate)
@@ -232,6 +252,7 @@ class JustTcgClient:
         for attempt in range(1, RATE_TRIES + 1):
             self._limiter.wait()
             self.requests_made += 1
+            self.slot_requests[self.slot] = self.slot_requests.get(self.slot, 0) + 1
             res = self._request(url, headers={"x-api-key": self._keys[self._at][1]}, no_retry_429=(DAILY, MONTHLY, "RATE_LIMIT_EXCEEDED"), **extra)
             if res.status != 429 or _code(res) in (DAILY, MONTHLY) or attempt == RATE_TRIES:
                 break
@@ -247,9 +268,18 @@ class JustTcgClient:
             if res.status == 429 else f"key rejected (HTTP {res.status})"
         old, new = self._keys[self._at][0], self._keys[self._at + 1][0]
         self._warn(f"pricing warning: JustTCG {why} on {old}; using {new} for the rest of this run.")
+        self._mark_spent(_code(res) if res.status == 429 else None)
         self._at += 1
         self._limiter = RateLimiter(self._per_minute, WINDOW, self._clock, self._sleep)   # limits are per key
-        self.quota, self._spent, self._rejected = {}, None, 0
+        self._spent, self._rejected = None, 0
+
+    def _mark_spent(self, code: Optional[str]) -> None:
+        """A 429 says the key is out but carries no counters: show the last ones it reported as used up."""
+        q = self.quotas.get(self.slot)
+        fields = {DAILY: ("apiDailyLimit", "apiDailyRequestsUsed", "apiDailyRequestsRemaining"),
+                  MONTHLY: ("apiRequestLimit", "apiRequestsUsed", "apiRequestsRemaining")}.get(code)
+        if q and fields and isinstance(q.get(fields[0]), int):
+            q[fields[1]], q[fields[2]] = q[fields[0]], 0
 
     def _error(self, res: HttpResult) -> ProviderError:
         if res.status == 429:
@@ -258,6 +288,7 @@ class JustTcgClient:
                 self._spent = "JustTCG daily request limit reached (resets at 00:00 UTC)"
             elif code == MONTHLY:
                 self._spent = "JustTCG monthly request limit reached (resets on your billing day)"
+            self._mark_spent(code)
             return ProviderError(self._spent or f"JustTCG per-minute rate limit ({self._limiter.limit}/min used) still hit after "
                                  f"{RATE_TRIES} tries", pending=True)
         msg = {401: "API key rejected (HTTP 401)", 403: "API key rejected (HTTP 403)", 0: "network error"}.get(res.status, f"HTTP {res.status}")
