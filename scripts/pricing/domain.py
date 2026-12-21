@@ -125,6 +125,7 @@ _EXPLICIT_TAGS = {
     "reverseholo": frozenset({Printing.REVERSE_HOLOFOIL}),
     "reverseholofoil": frozenset({Printing.REVERSE_HOLOFOIL}),
     "1stedition": FIRST_EDITION_PRINTINGS,
+    "shadowless": frozenset({Printing.UNLIMITED, Printing.UNLIMITED_HOLOFOIL}),   # JustTCG's Shadowless products also carry the 1st Edition printings
     "unlimited": frozenset({Printing.UNLIMITED, Printing.UNLIMITED_HOLOFOIL}),
 }
 

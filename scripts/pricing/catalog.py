@@ -22,10 +22,13 @@ from .store import TtlCache
 
 TCGDEX = "https://api.tcgdex.net/v2/en"
 _KINDS = {"normal": ("Normal", None), "holo": ("Holo", "Holo"), "reverse": ("Reverse Holo", "Reverse Holo")}  # TCGdex type -> label, tag
+_EDITIONS = {"": ("", "", None), "shadowless": ("shadowless-", "Shadowless ", "Shadowless"),
+             "1st": ("1st-", "1st Edition ", "1st Edition")}   # edition -> option key prefix, label prefix, tag
+_OLD_PRINT_TAGS = {"shadowless", "1stedition"}
 PKMNPRICES = "https://api.pkmnprices.com/v1"
 PKMN_PER_MINUTE = 55
 
-_MARKED = re.compile(r"exclusive|stamp|pre-?release|staff|league|jumbo|cosmos|cracked|ball|pattern|promo|winner|champion|error", re.I)
+_MARKED = re.compile(r"exclusive|stamp|pre-?release|staff|league|jumbo|cosmos|cracked|ball|pattern|promo|winner|champion|error|cheek", re.I)
 NO_PKMN_KEY = "no PkmnPrices key"
 
 # fetch_json(url, cache_name) -> parsed JSON or None. The build passes its own cached fetcher.
@@ -176,30 +179,38 @@ class CardCatalog:
 
     @classmethod
     def printings_in(cls, d: dict) -> Tuple[PrintingOption, ...]:
-        """The printings TCGdex lists for a card that pricing can price faithfully: Normal, Holo, Reverse Holo and their
-        1st Edition versions, one each. Stamped promos, jumbo cards and other special products are left out (they are
-        separate TCGplayer products the price sources can't identify), and so are older-print variants such as
-        shadowless; when TCGdex lists several 1st Edition products the first is used."""
+        """The printings TCGdex lists for a card that pricing can price faithfully: Normal, Holo, Reverse Holo, their
+        Shadowless versions (Base Set) and their 1st Edition versions, one each. Stamped promos, jumbo cards, red-cheek
+        Pikachu and other special products are left out (they are separate TCGplayer products the price sources can't
+        identify); when TCGdex lists several 1st Edition products the first is used."""
         found: dict = {}
         for v in d.get("variants_detailed") or []:
             stamp = v.get("stamp") or []
-            first = stamp == ["1st-edition"]
-            if v.get("type") not in _KINDS or v.get("size") not in (None, "standard") or (stamp and not first) \
-                    or (not first and v.get("subtype") not in (None, "unlimited")):
+            if v.get("type") not in _KINDS or v.get("size") not in (None, "standard") or (stamp and stamp != ["1st-edition"]):
+                continue
+            edition = "1st" if stamp else {None: "", "unlimited": "", "shadowless": "shadowless"}.get(v.get("subtype"))
+            if edition is None:
                 continue
             pid = (v.get("thirdParty") or {}).get("tcgplayer")
-            if (v["type"], first) not in found or (pid and not found[(v["type"], first)]):
-                found[(v["type"], first)] = str(pid) if pid else None
-        extra_normal_tag = any(kind == "holo" and not first for kind, first in found)  # normal and holo both exist: say which
-        out = [PrintingOption(("1st-" if first else "") + kind, ("1st Edition " if first else "") + _KINDS[kind][0],
-                              "1st Edition" if first else ("Normal" if kind == "normal" and extra_normal_tag else _KINDS[kind][1]),
-                              found[(kind, first)])
-               for first in (False, True) for kind in _KINDS if (kind, first) in found]
+            if (v["type"], edition) not in found or (pid and not found[(v["type"], edition)]):
+                found[(v["type"], edition)] = str(pid) if pid else None
+        extra_normal_tag = any(kind == "holo" and not edition for kind, edition in found)  # normal and holo both exist: say which
+        out = [PrintingOption((_EDITIONS[edition][0] + kind), _EDITIONS[edition][1] + _KINDS[kind][0],
+                              _EDITIONS[edition][2] or ("Normal" if kind == "normal" and extra_normal_tag else _KINDS[kind][1]),
+                              found[(kind, edition)])
+               for edition in _EDITIONS for kind in _KINDS if (kind, edition) in found]
         if not out:
             return (PrintingOption("default", "Standard", None, cls.tcgplayer_id_in(d)),)
         if len(out) == 1 and not out[0].tcgplayer_id:
             out[0] = PrintingOption(out[0].key, out[0].label, out[0].tag, cls.tcgplayer_id_in(d))
         return tuple(out)
+
+    @classmethod
+    def _printing_id(cls, detail: Optional[dict], tag: Optional[str]) -> Optional[str]:
+        """The product TCGdex lists for a Shadowless or 1st Edition printing (not the Unlimited one), when it has one."""
+        if alnum(tag) not in _OLD_PRINT_TAGS or not detail:
+            return None
+        return next((o.tcgplayer_id for o in cls.printings_in(detail) if alnum(o.tag) == alnum(tag) and o.tcgplayer_id), None)
 
     def browse(self, name: str, set_name: Optional[str] = None, number: Optional[str] = None,
                limit: int = 12, offset: int = 0) -> Tuple[List[CatalogCard], int]:
@@ -319,6 +330,8 @@ class CardCatalog:
             tset = ((self.tcgdex_card(ref.tcgdex_id) or {}).get("set") or {}).get("name")
             if tset:
                 names.append(tset)
+        if alnum(ref.variant) in _OLD_PRINT_TAGS:   # JustTCG keeps Base Set's shadowless and 1st Edition printings in "Base Set (Shadowless)"
+            names += [f"{n} (Shadowless)" for n in names]
         return names
 
     def find_better_product(self, ref: CardRef, want: PrintingWant, current_id: str) -> Optional[str]:
@@ -334,7 +347,8 @@ class CardCatalog:
         search, then (deprecated) PkmnPrices. Ambiguity is a miss, never a guess."""
         why = []
         if ref.tcgdex_id:
-            pid = self.tcgplayer_id_in(self.tcgdex_card(ref.tcgdex_id))
+            detail = self.tcgdex_card(ref.tcgdex_id)
+            pid = self._printing_id(detail, ref.variant) or self.tcgplayer_id_in(detail)
             if pid:
                 return IdLookup(pid, "tcgdex")
             why.append("TCGdex has no TCGplayer id for this card")
