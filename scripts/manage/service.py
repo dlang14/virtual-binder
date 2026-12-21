@@ -19,7 +19,7 @@ from pricing import (CardCatalog, CardRef, CatalogCard, CatalogUnavailable, Cond
 from pricing.domain import alnum
 from pricing.catalog import set_score
 
-from .originals import CLASSIC_PTCG, OriginalImages, tcgplayer_image
+from .originals import CLASSIC_PTCG, OriginalImages, PtcgCdn, tcgplayer_image
 from .store import CsvCollection, Row
 
 MAX_QTY, MAX_NOTE = 999, 200
@@ -104,7 +104,8 @@ class CollectionService:
             cards, total = self.catalog.browse(name.strip(), self.aliases.tcgdex_name(set_name.strip()) or None, number.strip() or None, limit, offset)
         except CatalogUnavailable as e:
             raise ServiceError(502, f"{e}; try again in a moment") from None
-        return {"total": total, "results": [self._with_fallback_image(c) for c in cards]}
+        with ThreadPoolExecutor(max_workers=6) as pool:   # each card without a picture may ask the CDN
+            return {"total": total, "results": list(pool.map(self._with_fallback_image, cards))}
 
     def card(self, card_id: str) -> dict:
         """One card in the shape search returns (printings included), for adding a card whose id is already known."""
@@ -114,13 +115,14 @@ class CollectionService:
         return self._with_fallback_image(self.catalog.card_from_detail(detail))
 
     def _with_fallback_image(self, c: CatalogCard) -> dict:
-        """TCGdex has no picture for some cards: a Classic Collection reprint shows its own (or its original print's), and
-        a card with a TCGplayer product id, such as a new promo, shows TCGplayer's product image."""
+        """TCGdex has no picture for some cards: a Classic Collection reprint shows its own (or its original print's), a card
+        the Pokemon TCG API also lists shows its picture there, and a card with a TCGplayer product id, such as a new promo,
+        shows TCGplayer's product image."""
         view = self._view(c)
         if not view["image"]:
-            original = self._originals().find(c.card_id, c.name)
+            found = self._originals().find(c.card_id, c.name) or PtcgCdn().find(c.card_id.rsplit("-", 1)[0], c.number)
             pid = c.tcgplayer_id or next((o.tcgplayer_id for o in c.printings if o.tcgplayer_id), None)
-            view["image"] = original["thumb"] if original else tcgplayer_image(pid)["thumb"] if pid else None
+            view["image"] = found["thumb"] if found else tcgplayer_image(pid)["thumb"] if pid else None
         return view
 
     original_attempts = 3
@@ -129,7 +131,8 @@ class CollectionService:
         return OriginalImages(self.catalog.fetch_json, self.printed_numbers, self.original_attempts)
 
     def set_images(self, set_id: str) -> dict:
-        """{card id: {img, thumb}} for the cards of a TCGdex set that TCGdex has no image for, taken from their original print."""
+        """{card id: {img, thumb}} for the cards of a TCGdex set that TCGdex has no image for: a Classic Collection reprint's
+        own or original print's, else the card's picture on the Pokemon TCG API's CDN."""
         if not CARD_ID.match(str(set_id)):
             raise ServiceError(400, "not a set id")
         detail = None
@@ -139,13 +142,21 @@ class CollectionService:
                 time.sleep(0.4)
         if not detail:
             raise ServiceError(502, "TCGdex did not answer for that set; try again in a moment")
-        todo = [c for c in detail.get("cards") or [] if not c.get("image") and c["id"] in self.printed_numbers]
-        originals = self._originals()
+        missing = [c for c in detail.get("cards") or [] if not c.get("image")]
+        todo = [c for c in missing if c["id"] in self.printed_numbers]
+        originals, cdn = self._originals(), PtcgCdn()
         if todo and set_id in CLASSIC_PTCG:   # one request for the classic set's list, not one per worker
             originals.classic_cards(CLASSIC_PTCG[set_id])
         with ThreadPoolExecutor(max_workers=4) as pool:
-            found = list(pool.map(lambda c: originals.find(c["id"], c["name"]), todo))
-        return {"images": {c["id"]: f for c, f in zip(todo, found) if f}}
+            found = dict(zip((c["id"] for c in todo), pool.map(lambda c: originals.find(c["id"], c["name"]), todo)))
+            rest = [c for c in missing if not found.get(c["id"])]
+            for c in rest[:3]:   # the first card that answers tells the others which Pokemon TCG API set to ask
+                if cdn.find(set_id, c["localId"]):
+                    break
+            else:
+                rest = []
+            found.update(zip((c["id"] for c in rest), pool.map(lambda c: cdn.find(set_id, c["localId"]), rest)))
+        return {"images": {k: v for k, v in found.items() if v}}
 
     @staticmethod
     def _view(c: CatalogCard) -> dict:

@@ -3,6 +3,8 @@
 - Classic Collection reprints: the reprint's own picture from the Pokemon TCG API set that lists them (CLASSIC_PTCG), by
   the number it was first printed with (printed_numbers.json) and its name; else the original print's, searched by that
   name and number.
+- Any card of a set the Pokemon TCG API also lists (Galarian Gallery, Trainer Galleries, Shiny Vault, most promos): its picture on
+  images.pokemontcg.io, a static CDN, found by set id and number (PtcgCdn). One HEAD request per picture, no API call.
 - Any card with a TCGplayer product id: TCGplayer's product image (tcgplayer_image). New promos often get an id first.
 
 Answers are cached under the names the build uses (data/cache/ptcg_*.json), so both share them.
@@ -12,14 +14,19 @@ from __future__ import annotations
 import re
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
-from typing import Callable, Dict, Iterable, Optional, Tuple
+import urllib.request
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
+
+from pricing.net import UA
 
 PTCG = "https://api.pokemontcg.io/v2/cards"
 # TCGdex classic reprint set -> the Pokemon TCG API set with pictures of the reprints themselves (their own stamp and
 # frame). Both number the cards differently, so a card is found by its original printed number and its name.
 CLASSIC_PTCG = {"30th-c": "me55c"}
 TCGPLAYER_IMG = "https://tcgplayer-cdn.tcgplayer.com/product/{}_{}.jpg"
+PTCG_CDN = "https://images.pokemontcg.io/{}/{}{}.png"
 
 
 def norm_name(s: str) -> str:
@@ -42,6 +49,51 @@ def ptcg_set_query(set_id: str, page: int = 1) -> Tuple[str, str]:
 def tcgplayer_image(product_id) -> Dict[str, str]:
     """TCGplayer's product image of a card: 1000 px, and 400 px wide for thumbnails. Its CDN answers 403 for an unknown id."""
     return {"img": TCGPLAYER_IMG.format(product_id, "in_1000x1000"), "thumb": TCGPLAYER_IMG.format(product_id, "400w")}
+
+
+def url_exists(url: str, timeout: int = 8) -> Optional[bool]:
+    """True or False when the server says the file is there or not (403, 404); None when it did not answer."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, method="HEAD", headers={"User-Agent": UA}), timeout=timeout):
+            return True
+    except urllib.error.HTTPError as e:
+        return False if e.code in (403, 404) else None
+    except OSError:
+        return None
+
+
+def ptcg_set_ids(tcgdex_id: str) -> List[str]:
+    """Pokemon TCG API ids a TCGdex set may have: no zero padding, and a "." is "pt" (swsh12.5gg -> swsh12pt5gg) or dropped (sm3.5 -> sm35)."""
+    s = re.sub(r"(?<=[a-z])0+(?=\d)", "", tcgdex_id.lower())
+    return list(dict.fromkeys([s.replace(".", "pt"), s.replace(".", "")]))
+
+
+class PtcgCdn:
+    """Pictures from images.pokemontcg.io for TCGdex cards that have none. The CDN lists nothing, so a set's id is found by
+    asking for a card under each candidate id; every picture is confirmed before it is returned. A set that is not there is
+    not remembered (one missing card must not hide the rest), so callers probe a few cards, then ask for the others."""
+
+    sets: Dict[str, str] = {}   # TCGdex set id -> its Pokemon TCG API id; shared, so a warm server asks once
+
+    def __init__(self, exists: Optional[Callable[[str], Optional[bool]]] = None):
+        self.exists = exists or (lambda u: url_exists(u))   # looked up per call, so tests can swap url_exists
+
+    @staticmethod
+    def urls(ptcg_set: str, number: str) -> Dict[str, str]:
+        return {"img": PTCG_CDN.format(ptcg_set, number, "_hires"), "thumb": PTCG_CDN.format(ptcg_set, number, "")}
+
+    def find(self, set_id: str, number: str) -> Optional[Dict[str, str]]:
+        """{'img', 'thumb'} for the card, or None when the CDN has no such set or card, or did not answer."""
+        if not number:
+            return None
+        known = self.sets.get(set_id)
+        for ptcg_set in [known] if known else ptcg_set_ids(set_id):
+            for n in dict.fromkeys([number.lstrip("0") or number, number]):   # TCGdex pads ("085"), the CDN mostly does not
+                found = self.urls(ptcg_set, n)
+                if self.exists(found["thumb"]):
+                    self.sets[set_id] = ptcg_set
+                    return found
+        return None
 
 
 def pick_print(cards: Optional[Iterable[dict]], name: str, number: Optional[str] = None) -> Optional[dict]:
