@@ -593,6 +593,14 @@ class PageBuilder(unittest.TestCase):
         self.assertEqual((env["JUSTTCG_API_KEY"], env["PKMNPRICES_API_KEY"]), ("jt-secret", "pp-secret"))
         self.assertNotIn("jt-secret", json.dumps(self.table.builds) + repr(self.objects.items))
 
+    def test_a_rejected_price_key_warning_reaches_the_log_once(self):
+        warning = "pricing warning: JustTCG rejected the API key (HTTP 401); it looks expired or invalid."
+        self.run.out = f"12 rows in collection.csv\n{warning}\n{warning}\n"
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            self.start("u1", "change")
+        self.assertEqual(log.getvalue().count(warning), 1)
+        self.assertNotIn("jt-secret", log.getvalue())
+
     def test_no_key_set_yet_means_no_key_in_the_environment(self):
         self.builder.secrets = MemorySecrets({})
         os.environ["JUSTTCG_API_KEY"] = "stray"

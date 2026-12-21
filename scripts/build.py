@@ -677,9 +677,12 @@ def parse_args():
                     help="write this build's JustTCG requests, cards and last reported quota to PATH (JSON)")
     ap.add_argument("--max-justtcg-requests", type=int, default=30, metavar="N",
                     help="stop after N JustTCG requests in one build (default 30; the free tier allows 100 a day, 1,000 a month)")
+    ap.add_argument("--max-justtcg-searches", type=int, default=10, metavar="N",
+                    help="of those requests, spend at most N on JustTCG card searches (default 10): finding the TCGplayer id of cards "
+                         "TCGdex has none for, or a product with the right printing. Each card is searched once; the answer is cached.")
     ap.add_argument("--max-pkmnprices-requests", type=int, default=100, metavar="N",
-                    help="stop after N PkmnPrices searches in one build (default 100; the free tier allows 500 credits a day). "
-                         "Only cards TCGdex has no TCGplayer id for are searched, once each.")
+                    help="deprecated: stop after N PkmnPrices searches in one build (default 100). Only cards neither TCGdex nor "
+                         "JustTCG has a TCGplayer id for are searched, and only when PKMNPRICES_API_KEY is set.")
     ap.add_argument("--no-types", action="store_true",
                     help="skip the per-card TCGdex lookups that add Pokemon types (used by My Binders filters)")
     ap.add_argument("--no-pc-photos", action="store_true",
@@ -823,9 +826,11 @@ def price_rows(entries, pools, args):
             "" if "JUSTTCG_API_KEY" in keys else "  (no JUSTTCG_API_KEY: cards keep their labelled PriceCharting price)"), file=sys.stderr)
     offline = args.price_cache_only
     fetch = lambda url, name: get_json(url, name, max_age=lambda d: catalog_max_age(name, d), stale_ok=True)
+    provider = None if offline or "JUSTTCG_API_KEY" not in keys else JustTcgClient(
+        keys["JUSTTCG_API_KEY"], args.max_justtcg_requests, max_searches=args.max_justtcg_searches)
     catalog = CardCatalog(fetch, None if offline else keys.get("PKMNPRICES_API_KEY"),
-                          TtlCache(os.path.join(CACHE, "pricing_search.json"), 7 * 86400), max_pkmn_requests=args.max_pkmnprices_requests)
-    provider = None if offline or "JUSTTCG_API_KEY" not in keys else JustTcgClient(keys["JUSTTCG_API_KEY"], args.max_justtcg_requests)
+                          TtlCache(os.path.join(CACHE, "pricing_search.json"), 7 * 86400), max_pkmn_requests=args.max_pkmnprices_requests,
+                          justtcg=provider)
     service = PricingService(catalog, IdRegistry(os.path.join(ROOT, "data", "tcgplayer_ids.json")),
                              TtlCache(os.path.join(CACHE, "justtcg_prices.json"), justtcg_cache_ttl(args)), provider, offline=offline,
                              disabled_reason="price APIs turned off (--pricecharting-only)" if args.pricecharting_only else None,

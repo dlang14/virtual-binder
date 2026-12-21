@@ -32,6 +32,7 @@ SNAPSHOT = re.compile(r"^\d{4}-\d{2}-\d{2}\.json$")
 # Per-user or PriceCharting-derived cache files that must not be shared between users.
 PRIVATE_CACHE = re.compile(r"^(pc_.*|completion_sets|images)\.json$")
 IMAGE_SUMMARY = re.compile(r"^image fill: .*$", re.M)
+PRICING_WARNING = re.compile(r"^pricing warning: .*$", re.M)   # a rejected price API key; never holds the key or card names
 # Change builds reuse images found earlier; full builds (upload, refresh) look for missing ones within a time budget.
 CHANGE_FLAGS = ["--price-new-only", "--max-justtcg-requests", "3", "--max-pkmnprices-requests", "3",
                 "--no-pc-photos", "--fill-images", "0"]
@@ -162,6 +163,8 @@ class Builder:
         summary = IMAGE_SUMMARY.search(out)
         if summary:
             print(summary.group(0), flush=True)   # counts only; no card names
+        for warning in dict.fromkeys(PRICING_WARNING.findall(out)):
+            print(warning, flush=True)   # the build's own output isn't logged, so a bad key would otherwise be silent
         if p.returncode != 0:
             lines = [ln for ln in out.splitlines() if ln.strip()]
             return {"ok": False, "message": (lines[-1] if lines else "build failed")[:300], "pending": 0, "mode": mode}

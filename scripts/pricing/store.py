@@ -54,7 +54,7 @@ class TtlCache:
 class IdRegistry:
     """Resolved TCGplayer product id per card, so later builds never look an id up twice.
 
-    file: {"cards": {card key: {"id": "85270", "source": "tcgdex"|"pkmnprices"|"manual", "name": ..., "at": epoch}},
+    file: {"cards": {card key: {"id": "85270", "source": "tcgdex"|"justtcg"|"pkmnprices"|"manual", "name": ..., "at": epoch}},
            "misses": {card key: {"reason": ..., "at": epoch}}}
     Entries with source "manual" are yours: they're never overwritten. Misses expire after miss_ttl so a card that
     gains an id later is retried, but a card with no id isn't searched for on every build.

@@ -3,18 +3,24 @@
 POST https://api.justtcg.com/v1/cards with a JSON list of {"tcgplayerId", "condition"}; up to 20 per request on the
 free tier (100 requests/day, 1,000/month). Each answer lists the card's variants (one per printing) at the asked
 condition, each with a price and a priceStatus.
+
+GET https://api.justtcg.com/v1/cards?game=pokemon&q=<name>&number=<number> finds a card's TCGplayer product id (and which
+printings each product has) when TCGdex has none. It shares the key, rate limiter, retries and quota with the batch call.
 """
 from __future__ import annotations
 
 import time
+import urllib.parse
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from .domain import Condition, alnum
-from .net import HttpResult, RateLimiter, request_json
+from .net import HttpResult, RateLimiter, auth_warning, request_json, warn_stderr
 
 URL = "https://api.justtcg.com/v1/cards"
 BATCH = 20
+SEARCH_LIMIT = 20          # cards asked for in one search
+MAX_SEARCHES = 10          # searches a build may spend out of its request budget (batch prices need the rest)
 FREE_PER_MINUTE = 9        # the free plan allows 10 a minute; one spare, until the plan's own limit is known from _metadata
 RATE_TRIES = 3             # attempts at one request while the per-minute limit says 429
 WINDOW = 60.0
@@ -61,13 +67,34 @@ class ProductPrices:
                              d.get("name"), d.get("set"), d.get("number"))
 
 
+@dataclass(frozen=True)
+class SearchHit:
+    """One card from a JustTCG search: its product id and the printings its variants carry (any condition)."""
+    tcgplayer_id: str
+    name: str
+    set_name: str
+    number: str
+    printings: Tuple[str, ...] = ()  # the provider's labels, e.g. "Holofoil", "1st Edition Holofoil"
+    details: str = ""                # e.g. "Pokemon Center Exclusive"
+
+    def to_json(self) -> dict:
+        return {"id": self.tcgplayer_id, "name": self.name, "set": self.set_name, "number": self.number,
+                "printings": list(self.printings), "details": self.details}
+
+    @staticmethod
+    def from_json(d: dict) -> "SearchHit":
+        return SearchHit(str(d.get("id") or ""), d.get("name") or "", d.get("set") or "", str(d.get("number") or ""),
+                         tuple(d.get("printings") or ()), d.get("details") or "")
+
+
 class ProviderError(Exception):
     """The provider couldn't answer (quota, outage, bad key). Never cached. pending: it may answer later (quota, outage),
-    as opposed to a key or setup problem."""
+    as opposed to a key or setup problem. auth: the key was rejected."""
 
-    def __init__(self, message: str, pending: bool = False):
+    def __init__(self, message: str, pending: bool = False, auth: bool = False):
         super().__init__(message)
         self.pending = pending
+        self.auth = auth
 
 
 def condition_of(label: Optional[str]) -> Optional[Condition]:
@@ -113,13 +140,16 @@ class JustTcgClient:
 
     def __init__(self, api_key: str, max_requests: int = 30, request: Callable[..., HttpResult] = request_json,
                  pace: float = 0.5, sleep: Callable[[float], None] = time.sleep, per_minute: int = FREE_PER_MINUTE,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, max_searches: int = MAX_SEARCHES,
+                 warn: Callable[[str], None] = warn_stderr):
         self._key = api_key
         self.max_requests = max_requests
         self._request, self._pace, self._sleep = request, pace, sleep
         self._limiter = RateLimiter(per_minute, WINDOW, clock, sleep)
         self.requests_made = 0           # every request sent, including ones answered 429
         self.cards_sent = 0              # (product, condition) pairs in those requests, once per batch
+        self.max_searches, self.searches_made = max_searches, 0   # searches are requests too; this caps how many of them
+        self._warn, self._rejected = warn, 0   # _rejected: the 401/403 the key got, once seen
         self.quota: Dict[str, object] = {}   # last _metadata the API sent (plan, per-minute, daily and monthly counts)
         self._spent: Optional[str] = None    # why nothing more is sent, once the daily or monthly quota is gone
 
@@ -140,23 +170,54 @@ class JustTcgClient:
                 for p in chunk:
                     out[p] = err
                 continue
-            self.quota = dict(res.data.get("_metadata") or {})
-            rate = self.quota.get("apiRateLimit")
-            if isinstance(rate, int) and rate > 0:
-                self._limiter.limit = _headroom(rate)
+            self._note_quota(res.data)
             by_id = {str(c.get("tcgplayerId")): c for c in res.data.get("data") or [] if isinstance(c, dict)}
             for pid, cond in chunk:
                 out[(pid, cond)] = parse_product(by_id.get(str(pid)), cond)
         return out
 
-    def _send(self, body: list) -> HttpResult:
+    def search_cards(self, name: str, number: Optional[str] = None) -> List[SearchHit]:
+        """Cards whose name matches name (and number, when given; JustTCG reads '152' and '0152' alike). One request,
+        counted against the build's request and search budgets. Raises ProviderError; picking the right hit is the caller's job."""
+        if self._rejected:
+            raise ProviderError(f"JustTCG: API key rejected (HTTP {self._rejected})", auth=True)
+        if self._spent:
+            raise ProviderError(self._spent, pending=True)
+        if self.searches_made >= self.max_searches or self.requests_made >= self.max_requests:
+            raise ProviderError("JustTCG search budget for this build reached", pending=True)
+        if self.requests_made:
+            self._sleep(self._pace)
+        self.searches_made += 1
+        q = {"game": "pokemon", "q": name, "limit": SEARCH_LIMIT}
+        if number:
+            q["number"] = number.split("/")[0].strip()
+        res = self._send(None, f"{URL}?{urllib.parse.urlencode(q)}")
+        if res.status == 404:
+            return []
+        if res.status != 200 or not isinstance(res.data, dict):
+            raise self._error(res)
+        self._note_quota(res.data)
+        return [h for h in (parse_hit(c) for c in res.data.get("data") or [] if isinstance(c, dict)) if h]
+
+    def _note_quota(self, data: dict) -> None:
+        self.quota = dict(data.get("_metadata") or {})
+        rate = self.quota.get("apiRateLimit")
+        if isinstance(rate, int) and rate > 0:
+            self._limiter.limit = _headroom(rate)
+
+    def _send(self, body: Optional[list], url: str = URL) -> HttpResult:
+        """POST body (or GET when it is None) with the key, the per-minute limiter and the 429 retry."""
+        extra = {"body": body} if body is not None else {}
         for attempt in range(1, RATE_TRIES + 1):
             self._limiter.wait()
             self.requests_made += 1
-            res = self._request(URL, headers={"x-api-key": self._key}, body=body, no_retry_429=(DAILY, MONTHLY, "RATE_LIMIT_EXCEEDED"))
+            res = self._request(url, headers={"x-api-key": self._key}, no_retry_429=(DAILY, MONTHLY, "RATE_LIMIT_EXCEEDED"), **extra)
             if res.status != 429 or _code(res) in (DAILY, MONTHLY) or attempt == RATE_TRIES:
-                return res
+                break
             self._sleep(_retry_after(res) or WINDOW)   # the minute window: Retry-After if sent, else a whole minute
+        if res.status in (401, 403) and not self._rejected:
+            self._rejected = res.status
+            self._warn(auth_warning("JustTCG", res.status, "JUSTTCG_API_KEY"))
         return res
 
     def _error(self, res: HttpResult) -> ProviderError:
@@ -169,7 +230,18 @@ class JustTcgClient:
             return ProviderError(self._spent or f"JustTCG per-minute rate limit ({self._limiter.limit}/min used) still hit after "
                                  f"{RATE_TRIES} tries", pending=True)
         msg = {401: "API key rejected (HTTP 401)", 403: "API key rejected (HTTP 403)", 0: "network error"}.get(res.status, f"HTTP {res.status}")
-        return ProviderError(f"JustTCG: {msg}", pending=res.status == 0 or res.status >= 500)
+        return ProviderError(f"JustTCG: {msg}", pending=res.status == 0 or res.status >= 500, auth=res.status in (401, 403))
+
+
+def parse_hit(card: dict) -> Optional[SearchHit]:
+    """A JustTCG card object from a search -> SearchHit (None without a product id)."""
+    pid = card.get("tcgplayerId")
+    if not pid:
+        return None
+    printings = tuple(dict.fromkeys(str(v["printing"]) for v in card.get("variants") or []
+                                    if v.get("printing") and v.get("language") in (None, "English")))
+    return SearchHit(str(pid), str(card.get("name") or ""), str(card.get("set_name") or ""), str(card.get("number") or ""),
+                     printings, str(card.get("details") or ""))
 
 
 def parse_product(card: Optional[dict], cond: Condition) -> ProductPrices:

@@ -2,7 +2,8 @@
 
 Flow per build: resolve each card's TCGplayer id (registry first, so a known card costs no lookup), group the cards by
 (product id, condition), answer what the 24 h cache can, fetch only the rest from JustTCG in batches of 20, then pick
-each card's own printing. Nothing here knows about the CSV.
+each card's own printing. A product with none of the card's printing (an id for the 1st Edition product of an Unlimited
+card) is swapped, once, for one a JustTCG search finds that has it. Nothing here knows about the CSV.
 """
 from __future__ import annotations
 
@@ -11,7 +12,8 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .catalog import CardCatalog, IdLookup
-from .domain import (CardRef, Condition, PriceResult, Printing, PrintingWant, Status, dollars_to_cents, parse_printing, select_printing)
+from .domain import (CardRef, Condition, PriceResult, Printing, PrintingWant, Status, dollars_to_cents, parse_printing, printing_fits,
+                     select_printing)
 from .justtcg import SOURCE, JustTcgClient, ProductPrices, ProviderError
 from .store import IdRegistry, TtlCache
 
@@ -58,6 +60,7 @@ class PricingService:
         self.ignore_cache = ignore_cache
         self.cache_hits = 0
         self.id_lookups = 0
+        self._moved: Dict[str, Optional[str]] = {}   # card key -> better product id (None: none found), searched once a run
 
     # ---------------------------------------------------------- ids
     def resolve_id(self, ref: CardRef) -> IdLookup:
@@ -94,6 +97,22 @@ class PricingService:
         live = [n for n in range(len(items)) if results[n] is None]
         ids = {n: self.resolve_id(items[n].card) for n in live}
         wanted = list(dict.fromkeys((ids[n].tcgplayer_id, items[n].condition) for n in live if ids[n].tcgplayer_id))
+        answers = self._answers(wanted)
+        self._swap_wrong_printing_ids(items, live, wants, ids, answers)
+        for n in live:
+            item, look = items[n], ids[n]
+            if not look.tcgplayer_id:
+                results[n] = PriceResult.none(f"no TCGplayer id: {look.reason}", item.condition)
+                continue
+            a = answers[(look.tcgplayer_id, item.condition)]
+            if isinstance(a, ProviderError):
+                results[n] = PriceResult.none(str(a), item.condition, look.tcgplayer_id, pending=a.pending)
+            else:
+                results[n] = pick_price(a, look.tcgplayer_id, item.condition, wants[n])  # type: ignore[arg-type]
+        return results  # type: ignore[return-value]
+
+    def _answers(self, wanted: Sequence[Tuple[str, Condition]]) -> Dict[Tuple[str, Condition], object]:
+        """{(product id, condition): ProductPrices | ProviderError}: from the cache where it can, else JustTCG."""
         answers: Dict[Tuple[str, Condition], object] = {}
         todo = []
         for pid, cond in wanted:
@@ -119,17 +138,31 @@ class PricingService:
                     # can still fall back to the last JustTCG quote in the cache.
                     if isinstance(a, ProductPrices) and any(l.price is not None for l in a.listings):
                         self.cache.put(f"{p[0]}|{p[1].value}", a.to_json())
+        return answers
+
+    def _swap_wrong_printing_ids(self, items, live, wants, ids, answers) -> None:
+        """A product that has listings but none of the card's printing gets one search for a product that has it; the
+        better id is remembered (never over one you pinned by hand) and priced in a second round."""
+        swapped = []
         for n in live:
-            item, look = items[n], ids[n]
-            if not look.tcgplayer_id:
-                results[n] = PriceResult.none(f"no TCGplayer id: {look.reason}", item.condition)
+            look, card = ids[n], items[n].card
+            a = answers.get((look.tcgplayer_id, items[n].condition))
+            if not (look.tcgplayer_id and isinstance(a, ProductPrices) and a.found and a.listings):
                 continue
-            a = answers[(look.tcgplayer_id, item.condition)]
-            if isinstance(a, ProviderError):
-                results[n] = PriceResult.none(str(a), item.condition, look.tcgplayer_id, pending=a.pending)
-            else:
-                results[n] = pick_price(a, look.tcgplayer_id, item.condition, wants[n])  # type: ignore[arg-type]
-        return results  # type: ignore[return-value]
+            if printing_fits(wants[n], (parse_printing(l.printing) for l in a.listings)):
+                continue
+            hit = self.registry.get(*(["pc:" + card.ext_id] if card.ext_id else []), card.key)
+            if hit and hit.get("source") == "manual":
+                continue
+            if card.key not in self._moved:
+                self._moved[card.key] = self.catalog.find_better_product(card, wants[n], look.tcgplayer_id)
+                if self._moved[card.key]:
+                    self.registry.put(card.key, self._moved[card.key], "justtcg", card.name)
+            if self._moved[card.key]:
+                ids[n] = IdLookup(self._moved[card.key], "justtcg")
+                swapped.append((self._moved[card.key], items[n].condition))
+        if swapped:
+            answers.update(self._answers(list(dict.fromkeys(swapped))))
 
     def save(self) -> None:
         self.cache.save()

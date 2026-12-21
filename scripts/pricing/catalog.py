@@ -3,8 +3,9 @@
 Independent of the CSV and the build script. A search UI can call `search()` for candidates and `find_tcgplayer_id()`
 for a card it already has; `pricing.service.PricingService` then turns (id, condition, printing) into a price.
 
-Sources: TCGdex (free, no key) lists cards and carries TCGplayer product ids; PkmnPrices (key, 1 credit per search)
-is the rescue for cards TCGdex has no id for, such as some promos.
+Sources: TCGdex (free, no key) lists cards and carries TCGplayer product ids; a JustTCG search (the same key as pricing)
+is the rescue for cards TCGdex has no id for, such as some promos, and finds a product with the right printing. PkmnPrices
+(key, 1 credit per search) is only a deprecated second try.
 """
 from __future__ import annotations
 
@@ -14,14 +15,18 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Callable, List, Optional, Sequence, Tuple
 
-from .domain import CardRef, alnum
-from .net import RateLimiter, request_json
+from .domain import CardRef, PrintingWant, alnum, parse_printing, parse_variant_tag, printing_fits
+from .justtcg import ProviderError, SearchHit
+from .net import RateLimiter, auth_warning, request_json, warn_stderr
 from .store import TtlCache
 
 TCGDEX = "https://api.tcgdex.net/v2/en"
 _KINDS = {"normal": ("Normal", None), "holo": ("Holo", "Holo"), "reverse": ("Reverse Holo", "Reverse Holo")}  # TCGdex type -> label, tag
 PKMNPRICES = "https://api.pkmnprices.com/v1"
 PKMN_PER_MINUTE = 55
+
+_MARKED = re.compile(r"exclusive|stamp|pre-?release|staff|league|jumbo|cosmos|cracked|ball|pattern|promo|winner|champion|error", re.I)
+NO_PKMN_KEY = "no PkmnPrices key"
 
 # fetch_json(url, cache_name) -> parsed JSON or None. The build passes its own cached fetcher.
 FetchJson = Callable[[str, str], object]
@@ -57,7 +62,7 @@ class CatalogUnavailable(Exception):
 @dataclass(frozen=True)
 class IdLookup:
     tcgplayer_id: Optional[str]
-    source: str = ""                 # "tcgdex" | "pkmnprices" when found
+    source: str = ""                 # "tcgdex" | "justtcg" | "pkmnprices" when found
     reason: str = ""                 # why not, when not found
     transient: bool = False          # the miss is down to a budget or outage, not the card, so don't remember it
 
@@ -94,6 +99,12 @@ def _strip_parens(name: str) -> str:
     return re.sub(r"\s*\([^)]*\)\s*", " ", name or "").strip()
 
 
+def _hit_marked(h: SearchHit) -> bool:
+    """A stamped / patterned / exclusive product: its details or a bracket in its name say so."""
+    inner = " ".join(re.findall(r"[(\[]([^)\]]*)[)\]]", h.name))
+    return bool(_MARKED.search(f"{h.details} {inner}"))
+
+
 def _name_close(a: str, b: str) -> bool:
     a, b = alnum(a), alnum(b)
     return a == b or SequenceMatcher(None, a, b).ratio() >= 0.85
@@ -101,8 +112,11 @@ def _name_close(a: str, b: str) -> bool:
 
 class CardCatalog:
     def __init__(self, fetch_json: FetchJson, pkmnprices_key: Optional[str] = None, search_cache: Optional[TtlCache] = None,
-                 request: Callable = request_json, max_pkmn_requests: int = 60, limiter: Optional[RateLimiter] = None):
+                 request: Callable = request_json, max_pkmn_requests: int = 60, limiter: Optional[RateLimiter] = None,
+                 justtcg=None, warn: Callable[[str], None] = warn_stderr):
         self._fetch, self._pk_key, self._cache, self._request = fetch_json, pkmnprices_key, search_cache, request
+        self._justtcg, self._warn, self._pk_rejected = justtcg, warn, False   # justtcg: a JustTcgClient (anything with search_cards)
+        self._searched: dict = {}
         self._limiter = limiter or RateLimiter(PKMN_PER_MINUTE)   # PkmnPrices allows 60 a minute on every plan below Scale
         self.max_pkmn_requests = max_pkmn_requests
         self.pkmn_requests = 0
@@ -208,7 +222,9 @@ class CardCatalog:
         """Search PkmnPrices by name + number; keep results whose name, number and set fit.
         Returns (cards best-matching the set, reason if none, whether a failure was transient)."""
         if not self._pk_key:
-            return [], "no PkmnPrices key", False
+            return [], NO_PKMN_KEY, False
+        if self._pk_rejected:
+            return [], "PkmnPrices API key rejected", False
         q = {"name": name, "per_page": 10}
         if number:
             q["number"] = number.split("/")[0].strip()   # as printed ('TG01'): the API is case-sensitive about letters
@@ -220,6 +236,10 @@ class CardCatalog:
             self.pkmn_requests += 1
             self._limiter.wait()
             res = self._request(f"{PKMNPRICES}/cards?{qs}", headers={"x-api-key": self._pk_key}, no_retry_429=("credit_limit_exceeded",))
+            if res.status in (401, 403):
+                self._pk_rejected = True
+                self._warn(auth_warning("PkmnPrices (deprecated)", res.status, "PKMNPRICES_API_KEY"))
+                return [], f"PkmnPrices HTTP {res.status}", False   # a setup problem, not this card's fault
             if res.status != 200 or not isinstance(res.data, dict):
                 err = res.data.get("error") if isinstance(res.data, dict) else None
                 kind = err.get("limit_type") if res.status == 429 and isinstance(err, dict) else None   # "daily" or "per_minute"
@@ -243,21 +263,81 @@ class CardCatalog:
         top = max(sc for sc, _ in scored)
         return [c for sc, c in scored if sc == top], "", False
 
+    # -------------------------------------------------------------- JustTCG
+    def justtcg_search(self, name: str, number: Optional[str]) -> Tuple[List[SearchHit], str, bool]:
+        """JustTCG search hits for a name and number: (hits, reason if the search failed, whether that is transient).
+        Answers, empty ones too, are kept in the search cache, so a card that isn't there is not searched for on every build."""
+        key = f"jt|{alnum(name)}|{norm_number(number)}"
+        raw = self._searched.get(key)
+        if raw is None and self._cache:
+            raw = self._cache.get(key)
+        if raw is None:
+            if self._justtcg is None:
+                return [], "no JustTCG key", False
+            try:
+                raw = [h.to_json() for h in self._justtcg.search_cards(name, number)]
+            except ProviderError as e:
+                return [], str(e), e.pending or e.auth
+            if self._cache:
+                self._cache.put(key, raw)
+        self._searched[key] = raw
+        return [SearchHit.from_json(r) for r in raw], "", False
+
+    @staticmethod
+    def pick_hit(hits: Sequence[SearchHit], name: str, number: Optional[str], set_names: Sequence[str],
+                 want: PrintingWant) -> Tuple[Optional[str], str]:
+        """The one JustTCG product that is this card, or (None, why). Name, number and set must fit; of the sets that fit the
+        closest wins; its products must carry a printing the card can be; an untagged row takes the plain product over a
+        stamped one. Several products left is a miss, never a guess."""
+        scored = []
+        for h in hits:
+            if not h.tcgplayer_id or norm_number(h.number) != norm_number(number):
+                continue
+            sc = set_score(set_names, h.set_name)
+            core = re.split(r"\s+-\s+|\s+#", h.name, maxsplit=1)[0]
+            if sc and (_name_close(name, core) or (sc == 2 and _name_close(name, _strip_parens(core)))):
+                scored.append((sc, h))
+        if not scored:
+            return None, "no JustTCG result matches name, number and set"
+        top = max(sc for sc, _ in scored)
+        tier = [h for sc, h in scored if sc == top]
+        fitting = [h for h in tier if printing_fits(want, (parse_printing(p) for p in h.printings))]
+        if not fitting:
+            return None, f"no JustTCG product has a printing matching '{want.tag or 'the base card'}'"
+        ids = {h.tcgplayer_id for h in fitting}
+        if len(ids) > 1:
+            plain = {h.tcgplayer_id for h in fitting if not _hit_marked(h)}
+            if len(plain) == 1:
+                ids = plain
+        if len(ids) == 1:
+            return ids.pop(), ""
+        return None, f"JustTCG has {len(ids)} different products for this name and number"
+
+    def _set_names(self, ref: CardRef) -> List[str]:
+        names = [ref.set_name]
+        if ref.tcgdex_id:
+            tset = ((self.tcgdex_card(ref.tcgdex_id) or {}).get("set") or {}).get("name")
+            if tset:
+                names.append(tset)
+        return names
+
+    def find_better_product(self, ref: CardRef, want: PrintingWant, current_id: str) -> Optional[str]:
+        """A product other than current_id that carries the printing the card wants (the Unlimited product of a card whose
+        id points at the 1st Edition one), by JustTCG search; None when there is no single such product."""
+        hits, _, _ = self.justtcg_search(ref.name, ref.number)
+        pid, _ = self.pick_hit(hits, ref.name, ref.number, self._set_names(ref), want)
+        return pid if pid and pid != current_id else None
+
     # -------------------------------------------------------------- resolve
     def find_tcgplayer_id(self, ref: CardRef) -> IdLookup:
-        """TCGplayer product id for a card: TCGdex first (by its id if the caller has one, else by search), then the
-        PkmnPrices rescue. Ambiguity is a miss, never a guess."""
+        """TCGplayer product id for a card: TCGdex first (by its id if the caller has one, else by search), then a JustTCG
+        search, then (deprecated) PkmnPrices. Ambiguity is a miss, never a guess."""
         why = []
-        set_names = [ref.set_name]
         if ref.tcgdex_id:
-            detail = self.tcgdex_card(ref.tcgdex_id)
-            pid = self.tcgplayer_id_in(detail)
+            pid = self.tcgplayer_id_in(self.tcgdex_card(ref.tcgdex_id))
             if pid:
                 return IdLookup(pid, "tcgdex")
             why.append("TCGdex has no TCGplayer id for this card")
-            tset = ((detail or {}).get("set") or {}).get("name")
-            if tset:
-                set_names.append(tset)
         else:
             hits = [c for c in self.search(ref.name, ref.set_name, ref.number) if alnum(c.name) == alnum(ref.name)
                     and norm_number(c.number) == norm_number(ref.number)]
@@ -265,7 +345,16 @@ class CardCatalog:
             if len(ids) == 1:
                 return IdLookup(ids.pop(), "tcgdex")
             why.append("TCGdex search found no single card with a TCGplayer id" if not ids else "TCGdex search is ambiguous")
-        cards, reason, transient = self.pkmn_search(ref.name, ref.number, set_names)
+        set_names = self._set_names(ref)
+        jhits, reason, transient = self.justtcg_search(ref.name, ref.number)
+        if jhits:
+            pid, reason = self.pick_hit(jhits, ref.name, ref.number, set_names, parse_variant_tag(ref.variant))
+            if pid:
+                return IdLookup(pid, "justtcg")
+        elif not reason:
+            reason = "no JustTCG result for this name and number"
+        why.append(f"JustTCG: {reason}")
+        cards, reason, pk_transient = self.pkmn_search(ref.name, ref.number, set_names)
         ids = {c.tcgplayer_id for c in cards}
         if len(ids) > 1:
             # An untagged collection row is the plain product, not the stamped / patterned / exclusive one.
@@ -274,5 +363,8 @@ class CardCatalog:
                 ids = plain
         if len(ids) == 1:
             return IdLookup(ids.pop(), "pkmnprices")
-        why.append(f"PkmnPrices has {len(ids)} different products for this name and number" if ids else reason)
-        return IdLookup(None, "", "; ".join(why), transient)
+        if ids:
+            why.append(f"PkmnPrices has {len(ids)} different products for this name and number")
+        elif reason != NO_PKMN_KEY or self._justtcg is None:
+            why.append(reason)
+        return IdLookup(None, "", "; ".join(why), transient or pk_transient)

@@ -170,6 +170,17 @@ def select_printing(want: PrintingWant, available: Iterable[Optional[Printing]])
     return None, f"base printing is ambiguous (product has: {', '.join(names)})"
 
 
+def printing_fits(want: PrintingWant, available: Iterable[Optional[Printing]]) -> bool:
+    """False only when a product's printings are known and none can be this card's (a 1st Edition-only product for an
+    Unlimited card). Unknown printings and unsupported tags give True: this is for choosing products, not for pricing."""
+    have = [p for p in available if p is not None]
+    if not have or want.kind == "unsupported":
+        return True
+    if want.kind == "explicit":
+        return any(p in want.allowed for p in have)
+    return any(p not in FIRST_EDITION_PRINTINGS for p in have)
+
+
 # ---------------------------------------------------------------- card reference and price result
 @dataclass(frozen=True)
 class CardRef:

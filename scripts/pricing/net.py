@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import threading
 import time
 import urllib.error
@@ -80,6 +81,16 @@ def request_json(url: str, *, headers: Optional[dict] = None, body: object = Non
             err = type(e).__name__
             sleep(2.0)
     return HttpResult(0, {"error": err}, {})
+
+
+def warn_stderr(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
+def auth_warning(provider: str, status: int, env_name: str) -> str:
+    """The one-line warning for a rejected key. The "pricing warning:" prefix is what the hosted builder forwards to its log."""
+    return (f"pricing warning: {provider} rejected the API key (HTTP {status}); it looks expired or invalid. "
+            f"Replace {env_name} (the Secrets Manager secret when hosted); until then {provider} lookups fail.")
 
 
 def load_env_file(path: str) -> Dict[str, str]:

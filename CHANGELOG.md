@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Pricing: cards TCGdex has no TCGplayer id for (30th Celebration, some promos) are found by a JustTCG search on the existing key; the id is saved like TCGdex's. PkmnPrices is now only a deprecated last try. New --max-justtcg-searches flag (default 10, counted in the JustTCG request budget).
+- Fix: a product with none of the card's printing (Base Set Machamp [Holo] on the 1st Edition-only product) is swapped for the one that has it, via the same search.
+- A rejected (401/403) JustTCG or PkmnPrices key is now warned about once per build, and the hosted builder logs it.
 - Set completion: a **+** button on every card (click an unowned card too) opens the Add cards form for it in a dialog; after saving, the card un-greys and the counts update at once. Needs the local server or the hosted site (`/api/catalog/card?id=`).
 - Value chart (and the card page's price chart): hover, tap or use the arrow keys to see a day's exact value, the change since the day before, and (on the Value tab) the card count.
 - Fix: the Value chart cut off the last date label at its right edge ("Dec 10" read as "Dec 1"); the last label now ends at its point.
