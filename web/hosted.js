@@ -462,7 +462,7 @@
       W.getEurUsdRate().then(function (fx) {
         if (seq !== friendWishSeq) return;
         friendFx = fx;
-        var need = items.filter(function (it) { return !W.cachedPrice(it.id); });
+        var need = items.filter(function (it) { return W.needsFetch ? W.needsFetch(it.id) : !W.cachedPrice(it.id); });
         if (!need.length) {
           var s = $("fwishSub"), g = $("fwishGrid");
           if (s) s.textContent = friendWishSub(items, showPrices, who, data.mine);

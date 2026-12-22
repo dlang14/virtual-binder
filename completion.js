@@ -66,7 +66,7 @@
       return Promise.all(ws).then(function () { d.complete = failed === 0; d.failed = failed; if (d.complete) store(id, d); return d; });
     });
   }
-  // TCGdex has no picture for some cards (Classic Collection reprints); the server finds the original print's. Its
+  // TCGdex has no picture for some cards (Classic Collection reprints, Galleries, promos); the server finds one elsewhere. Its
   // sources fail now and then, so a set that comes back incomplete is asked for again (answers are cached server-side).
   var fillTries = {};
   function fillImages(d) {

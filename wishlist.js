@@ -70,10 +70,25 @@
     return true;
   }
 
-  function tcgplayerUrl(item, pid) {
+  // TCGplayer indexes numbers as "GG38/GG70" / "025/198"; promo numbers (SWSH001) stay bare.
+  function searchNumber(num, official) {
+    var n = String(num || "").trim(), off = parseInt(official, 10);
+    if (!n || n.indexOf("/") >= 0 || !(off > 0)) return n;
+    var sub = /^(GG|TG|SV|RC|SH|SL)(\d+)$/i.exec(n);
+    if (sub) return n + "/" + sub[1] + off;
+    if (/^\d+$/.test(n)) {
+      var t = String(off);
+      if (/^0/.test(n) && t.length < n.length) t = t.padStart(n.length, "0");
+      return n + "/" + t;
+    }
+    return n;
+  }
+  function tcgplayerUrl(item, pid, official) {
     var id = String(pid || (item && item.tcgplayerId) || "").trim();
     if (/^\d+$/.test(id)) return "https://www.tcgplayer.com/product/" + encodeURIComponent(id);
-    var q = [item && item.name, item && item.number].filter(Boolean).join(" ").trim() || "pokemon";
+    var rec = item && item.id ? cachedPrice(item.id) : null;
+    var off = official || (item && item.setTotal) || (rec && rec.official);
+    var q = [item && item.name, searchNumber(item && item.number, off)].filter(Boolean).join(" ").trim() || "pokemon";
     return "https://www.tcgplayer.com/search/pokemon/product?q=" + encodeURIComponent(q);
   }
 
@@ -138,6 +153,11 @@
     var c = loadPriceCache()[cardId];
     return c && Date.now() - c.t < P_TTL ? c : null;
   }
+  // Records cached before `official` was stored are fetched once more.
+  function needsFetch(cardId) {
+    var c = cachedPrice(cardId);
+    return !c || !("official" in c);
+  }
   function pickTcgplayerId(pr, pp) {
     if (pp && pp.pid) return String(pp.pid);
     var tp = (pr && pr.tcgplayer) || {};
@@ -152,7 +172,7 @@
     if (!cardId) return Promise.resolve({ price: null, pid: "", image: "" });
     if (!force) {
       var hit = cachedPrice(cardId);
-      if (hit) return Promise.resolve(hit);
+      if (hit && "official" in hit) return Promise.resolve(hit);
       if (inflight[cardId]) return inflight[cardId];
     }
     inflight[cardId] = fetch(API + encodeURIComponent(cardId))
@@ -161,14 +181,15 @@
         var pp = VB.completion && VB.completion.pickPrice ? VB.completion.pickPrice(j.pricing) : null;
         var pid = pickTcgplayerId(j.pricing, pp);
         var img = typeof j.image === "string" && /^https:\/\//.test(j.image) ? j.image.replace(/\/(low|high)\.(webp|png|jpg)$/, "") + "/low.webp" : "";
-        var rec = { price: pp, pid: pid, image: img, t: Date.now() };
+        var off = j.set && j.set.cardCount ? parseInt(j.set.cardCount.official, 10) : 0;
+        var rec = { price: pp, pid: pid, image: img, official: off > 0 ? off : 0, t: Date.now() };
         loadPriceCache()[cardId] = rec;
         savePriceCache();
         delete inflight[cardId];
         return rec;
       }).catch(function () {
         delete inflight[cardId];
-        return { price: null, pid: "", image: "", failed: true };
+        return cachedPrice(cardId) || { price: null, pid: "", image: "", failed: true };
       });
     return inflight[cardId];
   }
@@ -260,7 +281,7 @@
     getEurUsdRate(force).then(function (fx) {
       if (seq !== renderSeq) return;
       loadedFx = fx;
-      var need = force ? list.slice() : list.filter(function (it) { return !cachedPrice(it.id); });
+      var need = force ? list.slice() : list.filter(function (it) { return needsFetch(it.id); });
       if (!need.length) {
         updateDom(list);
         return;
@@ -301,14 +322,14 @@
       '<div class="zact"><a class="btn primary" id="wishZoomBuy" href="' + esc(buyUrl) + '" target="_blank" rel="noopener noreferrer">Buy on TCGplayer ↗</a>' +
       '<button type="button" class="btn" data-wish-rm-zoom="' + esc(it.id) + '" data-wish-pr="' + esc(it.printing || "") + '">Remove from wishlist</button></div>';
     $("zoom").hidden = false;
-    if (!rec) {
+    if (needsFetch(it.id)) {
       Promise.all([getEurUsdRate(), fetchCardPrice(it.id)]).then(function (res) {
         loadedFx = res[0];
         var r2 = res[1], el = $("wishZoomPrice"), a = $("wishZoomBuy");
         if (!el) return;
         var f2 = r2.price ? formatUsdPrice(r2.price, loadedFx) : null;
         el.textContent = f2 ? f2.text + " · " + f2.source : "No TCGdex price available";
-        if (a && r2.pid) a.href = tcgplayerUrl(it, r2.pid);
+        if (a) a.href = tcgplayerUrl(it, r2.pid, r2.official);
       });
     }
   }
@@ -362,6 +383,6 @@
     items: items, has: has, add: add, remove: remove, toggle: toggle,
     settings: settings, setSettings: setSettings, summary: summary,
     tcgplayerUrl: tcgplayerUrl, getEurUsdRate: getEurUsdRate, formatUsdPrice: formatUsdPrice,
-    fetchCardPrice: fetchCardPrice, cachedPrice: cachedPrice, heartSvg: heartSvg, render: render
+    fetchCardPrice: fetchCardPrice, cachedPrice: cachedPrice, needsFetch: needsFetch, heartSvg: heartSvg, render: render
   };
 })();

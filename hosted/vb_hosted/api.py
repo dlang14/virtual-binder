@@ -8,7 +8,7 @@
     POST   /api/refresh                              re-price the collection (ADMIN only; everyone gets the nightly refresh)
     GET    /api/catalog/search?q=&set=&number=&offset=
     GET    /api/catalog/card?id=                     one card by TCGdex id, shaped like a search result
-    GET    /api/catalog/set-images?set=              original-print images for a set's cards that TCGdex has none for
+    GET    /api/catalog/set-images?set=              images for a set's cards that TCGdex has none for
     POST   /api/collection/entries {"cardId", "condition", "qty", "notes", "printing"}
     PATCH  /api/collection/entries/<row key>  {"condition"?, "qty"?}
     DELETE /api/collection/entries/<row key>

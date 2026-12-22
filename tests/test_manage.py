@@ -12,13 +12,14 @@ import tempfile
 import threading
 import unittest
 from datetime import date
+from unittest import mock
 from http.server import BaseHTTPRequestHandler as BaseHTTPRequestHandlerBase, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 import serve  # noqa: E402
 from manage import originals  # noqa: E402
-from manage.originals import OriginalImages  # noqa: E402
+from manage.originals import OriginalImages, PtcgCdn, ptcg_set_ids  # noqa: E402
 from manage import COLUMNS, CollectionService, CsvCollection, Rebuilder, ServiceError, SetAliases, load_aliases, load_printed_numbers, row_keys  # noqa: E402
 from pricing import (CardCatalog, CardRef, Condition, IdRegistry, JustTcgClient, PricingService, ProviderError, TtlCache,  # noqa: E402
                      strip_wear_words)
@@ -26,6 +27,9 @@ from pricing.collection import price_entries  # noqa: E402
 from pricing.net import HttpResult, request_json  # noqa: E402
 from serve import STATIC, make_handler  # noqa: E402
 from test_pricing import FakeJustTcg, FakeFetch  # noqa: E402
+
+
+originals.url_exists = lambda url: False   # no test reaches the picture CDN; PtcgImages swaps in its own answers
 
 
 def tcg(card_id, name, number, set_name, pid=None, rarity="Rare", variants=None):
@@ -354,6 +358,66 @@ class Printings(Base):
         self.assertEqual(cm.exception.status, 400)
         self.assertIn("Reverse Holo", str(cm.exception))
         self.assertFalse(os.path.exists(self.csv))
+
+
+class PtcgImages(Base):
+    """Cards TCGdex has no picture for, found on the Pokemon TCG API's picture CDN (set "t12.5gg" is on it as "t12pt5gg")."""
+    HAVE = {f"https://images.pokemontcg.io/t12pt5gg/{n}.png" for n in ("GG01", "GG02", "7")}
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(PtcgCdn.sets.clear)
+        self.asked = []
+        def exists(url):
+            self.asked.append(url)
+            return url in self.HAVE
+        patcher = mock.patch.object(originals, "url_exists", exists)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.fetch.pages["dex_en_t12.5gg.json"] = {"id": "t12.5gg", "name": "Test Gallery", "cards": [
+            {"id": "t12.5gg-GG01", "localId": "GG01", "name": "A"}, {"id": "t12.5gg-GG02", "localId": "GG02", "name": "B"},
+            {"id": "t12.5gg-GG03", "localId": "GG03", "name": "C"},   # not on the CDN
+            {"id": "t12.5gg-007", "localId": "007", "name": "D"},     # TCGdex pads the number, the CDN does not
+            {"id": "t12.5gg-GG05", "localId": "GG05", "name": "E", "image": "https://img.test/t12.5gg-GG05"}]}
+        self.fetch.pages["dexcard_en_t12.5gg-GG01.json"] = {**tcg("t12.5gg-GG01", "A", "GG01", "Test Gallery"), "image": None}
+        self.fetch.pages["dexcard_en_t12.5gg-GG03.json"] = {**tcg("t12.5gg-GG03", "C", "GG03", "Test Gallery", 33), "image": None}
+
+    def test_set_ids_drop_zero_padding_and_turn_the_dot_into_pt_or_nothing(self):
+        self.assertEqual(ptcg_set_ids("swsh12.5gg"), ["swsh12pt5gg", "swsh125gg"])
+        self.assertEqual(ptcg_set_ids("sv03.5"), ["sv3pt5", "sv35"])
+        self.assertEqual(ptcg_set_ids("swsh9tg"), ["swsh9tg"])
+
+    def test_the_set_is_found_by_its_first_card_and_remembered(self):
+        cdn = PtcgCdn()
+        self.assertEqual(cdn.find("t12.5gg", "GG01"), {"img": "https://images.pokemontcg.io/t12pt5gg/GG01_hires.png", "thumb": "https://images.pokemontcg.io/t12pt5gg/GG01.png"})
+        self.assertEqual(PtcgCdn.sets, {"t12.5gg": "t12pt5gg"})
+        self.assertIn("images.pokemontcg.io/t12pt5gg/GG01.png", self.asked[-1])
+        self.asked.clear()
+        self.assertEqual(cdn.find("t12.5gg", "007")["thumb"], "https://images.pokemontcg.io/t12pt5gg/7.png")
+        self.assertEqual(len(self.asked), 1)   # only that set's id is asked for
+        self.assertIsNone(cdn.find("t12.5gg", "GG03"))
+        self.assertIsNone(cdn.find("nope", "1"))
+        self.assertIsNone(cdn.find("t12.5gg", ""))
+        self.assertNotIn("nope", PtcgCdn.sets)
+
+    def test_set_images_return_a_working_picture_for_each_card_on_the_cdn(self):
+        out = self.svc.set_images("t12.5gg")["images"]
+        self.assertEqual(sorted(out), ["t12.5gg-007", "t12.5gg-GG01", "t12.5gg-GG02"])
+        self.assertEqual(out["t12.5gg-GG02"], {"img": "https://images.pokemontcg.io/t12pt5gg/GG02_hires.png", "thumb": "https://images.pokemontcg.io/t12pt5gg/GG02.png"})
+
+    def test_a_set_the_cdn_does_not_have_costs_a_few_requests_not_one_per_card(self):
+        self.HAVE = set()
+        self.assertEqual(self.svc.set_images("t12.5gg"), {"images": {}})
+        self.assertLessEqual(len(self.asked), 3 * 4 * 2)
+
+    def test_add_cards_shows_the_cdn_picture_and_prefers_it_to_tcgplayers(self):
+        self.assertEqual(self.svc.card("t12.5gg-GG01")["image"], "https://images.pokemontcg.io/t12pt5gg/GG01.png")
+        self.assertEqual(self.svc.card("t12.5gg-GG03")["image"], "https://tcgplayer-cdn.tcgplayer.com/product/33_400w.jpg")
+
+    def test_a_cdn_that_does_not_answer_leaves_the_card_without_a_picture(self):
+        with mock.patch.object(originals, "url_exists", lambda url: None):
+            self.assertIsNone(self.svc.card("t12.5gg-GG01")["image"])
+            self.assertEqual(self.svc.set_images("t12.5gg"), {"images": {}})
 
 
 class PrintedNumbers(Base):

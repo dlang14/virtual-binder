@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix: Wishlist TCGplayer search links for cards with no TCGplayer id (such as EUR-priced Galarian Gallery cards) search the name plus number/total (e.g. Suicune V GG38/GG70) instead of Suicune V GG38, which found nothing.
 - Wishlist: built-in, shareable Wishlist binder (separate from owned cards, assumes NM, zero JustTCG requests) with TCGdex market prices (EUR converted to USD via Frankfurter), TCGplayer buy links, and add-to-wishlist controls in Add cards, Set completion, gray unowned slots, and Friends' shared binders.
 - Base Set: **Shadowless Holo** and **Shadowless Normal** printings in Add cards, priced in USD from JustTCG's `Base Set (Shadowless)` product (Unlimited printing); a shadowless or 1st Edition row with no saved id now finds that product, and the price check accepts it.
 - Pricing: an optional `JUSTTCG_BACKUP_API_KEY` takes over for the rest of a build once `JUSTTCG_API_KEY` is rejected (401/403) or out of daily or monthly requests; hosted reads it from the optional `justtcg-backup-api-key` secret.
@@ -16,6 +17,7 @@
 - Add cards and the image fill show TCGplayer's product image for cards TCGdex has a TCGplayer id but no picture for (most Mega Evolution promos).
 - 30th Classic Collection cards show the reprint's own picture from the Pokémon TCG API's `me55c` set (falling back to the original print), which also covers M Gardevoir EX, Rayquaza EX and Solgaleo GX.
 - Fix: a few failures from one image source (usually the Pokémon TCG API) no longer stop the other card-database image sources for the rest of the build.
+- Fix: Set completion and Add cards show pictures for cards TCGdex has none for but the Pokémon TCG API has (Crown Zenith Galarian Gallery, Trainer Galleries, Shiny Vault, most promo sets), from its image CDN (images.pokemontcg.io), found by set id and number and confirmed before use (/api/catalog/set-images).
 - Fix: 30th Classic Collection cards had no picture in Add cards and Set completion; both now show the original print's image, found by the server and cached (`/api/catalog/set-images`).
 - Fix: 30th Classic Collection cards added online had no picture and a $0 price. They now go in the 30th Celebration set under their original printed number (`scripts/manage/printed_numbers.json`).
 - Fix: a Classic Collection reprint whose number matches a main-set card (Pikachu & Zekrom GX #33) is no longer matched to that card by a weak name match.
