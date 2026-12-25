@@ -654,8 +654,8 @@
     var T = ["nightly", "manual", "upload", "card-change", "check"], b = r.backup || {};
     var head = '<div class="vb-keys">' +
       keyHtml("Primary key", r.quota, r.reconcile, "No usage reported yet. It's recorded from the next refresh, or use Check now.", r.now) +
-      keyHtml("Backup key", b.quota, b.reconcile, b.configured ? "Not checked yet. It's used when the primary key is out of requests or rejected; use Check now to see its quota." :
-        "No backup key set up. Add one to fail over when the primary runs out (see docs/hosting.md).", r.now) + "</div>";
+      keyHtml("Backup key", b.quota, b.reconcile, b.configured ? "Not checked yet. It's used for nightly refreshes, and when the primary key is out of requests or rejected; use Check now to see its quota." :
+        "No backup key set up. Add one for nightly refreshes and to fail over when the primary runs out (see docs/hosting.md).", r.now) + "</div>";
     var rows = r.users.map(function (u) {
       return "<tr><td>" + esc(u.name) + '</td><td class="r">' + u.today + '</td><td class="r">' + u.month + "</td>" +
         T.map(function (t) { return '<td class="r">' + (u.byTrigger[t] || 0) + "</td>"; }).join("") +
@@ -677,7 +677,7 @@
   function justtcg(out) { $("vbJt").innerHTML = justtcgHtml(out); }
   function admin() {
     var v = $("adminView");
-    v.innerHTML = '<section class="vb-panel"><h2>JustTCG usage</h2><p class="vb-sub">Everyone\'s price requests share the primary JustTCG key and move to the backup key when it is out of requests or rejected. Viewing this costs no requests.</p>' +
+    v.innerHTML = '<section class="vb-panel"><h2>JustTCG usage</h2><p class="vb-sub">The backup JustTCG key is used for nightly refreshes. Other price requests use the primary key and move to the backup when it is out of requests or rejected. Viewing this costs no requests.</p>' +
       '<div id="vbJt">Loading…</div><button type="button" class="vb-quiet" id="vbJtCheck">Check now (1 request per key)</button> <span class="vb-meta" id="vbJtMsg"></span></section>' +
       '<section class="vb-panel"><h2>Users</h2><p class="vb-sub">Revoking access turns the account off and signs it out everywhere. ' +
       "Invite people with the AWS CLI (see docs/hosting.md). Usage is for today and resets at midnight UTC.</p><div id=\"vbUsers\" class=\"vb-users\">Loading…</div></section>";

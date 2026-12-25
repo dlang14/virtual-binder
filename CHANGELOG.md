@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Admin: the JustTCG usage text says the backup key is used for nightly refreshes, and still as failover when the primary is out of requests or rejected.
 - Hosted: the nightly refresh uses the backup JustTCG key first and falls back to the primary when the backup is missing, rejected or out of requests; all other builds stay primary-first.
 - Fix: Wishlist TCGplayer search links for cards with no TCGplayer id (such as EUR-priced Galarian Gallery cards) search the name plus number/total (e.g. Suicune V GG38/GG70) instead of Suicune V GG38, which found nothing.
 - Wishlist: built-in, shareable Wishlist binder (separate from owned cards, assumes NM, zero JustTCG requests) with TCGdex market prices (EUR converted to USD via Frankfurter), TCGplayer buy links, and add-to-wishlist controls in Add cards, Set completion, gray unowned slots, and Friends' shared binders.
