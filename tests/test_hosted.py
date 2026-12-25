@@ -615,6 +615,17 @@ class PageBuilder(unittest.TestCase):
         self.start("u1", "change")
         self.assertNotIn("JUSTTCG_BACKUP_API_KEY", self.run.calls[-1].env)
 
+    def test_only_nightly_builds_prefer_the_backup_key(self):
+        self.objects.put(keys.collection("u1"), export_csv([ROW]).encode(), "text/csv")
+        self.builder.s = Settings(justtcg_secret_arn="arn:jt", justtcg_backup_secret_arn="arn:jt2", pkmnprices_secret_arn="arn:pp")
+        self.builder.secrets = MemorySecrets({"arn:jt": "jt-secret", "arn:jt2": "jt-backup", "arn:pp": "pp-secret"})
+        self.builder._keys = None
+        for trigger, mode, prefer in (("nightly", "full", True), ("manual", "full", False), ("upload", "full", False),
+                                      ("nightly", "change", False)):
+            self.table.build_set_trigger("u1", trigger)
+            self.start("u1", mode)
+            self.assertEqual(self.run.calls[-1].env.get("JUSTTCG_PREFER_BACKUP"), "1" if prefer else None, (trigger, mode))
+
     def test_no_key_set_yet_means_no_key_in_the_environment(self):
         self.builder.secrets = MemorySecrets({})
         os.environ["JUSTTCG_API_KEY"] = "stray"
