@@ -141,5 +141,36 @@ class BackupKey(unittest.TestCase):
         self.assertEqual(seen, [PRIMARY, PRIMARY])
 
 
+class BackupFirst(unittest.TestCase):
+    """prefer_backup (the nightly refresh): backup first, primary only when the backup is missing, out or rejected."""
+
+    def prefer(self, api, key=PRIMARY, backup=BACKUP):
+        return JustTcgClient(key, request=api, pace=0, sleep=lambda s: None, backup_api_key=backup, prefer_backup=True,
+                             warn=[].append)
+
+    def test_the_backup_goes_first_and_the_primary_is_not_used_while_it_works(self):
+        api = KeyedApi()
+        c = self.prefer(api)
+        c.fetch([("1", Condition.NM)])
+        c.search_cards("Mew ex")
+        self.assertEqual(api.keys(), [BACKUP, BACKUP])
+        self.assertEqual(c.slot, "backup")
+        u = c.key_usage()
+        self.assertEqual(u["backup"]["requests"], 2)
+        self.assertNotIn("primary", u)   # usage stays attributed per key
+
+    def test_a_spent_or_rejected_backup_falls_back_to_the_primary(self):
+        for bad in ((429, DAILY), (429, MONTHLY), (401, None)):
+            api = KeyedApi({BACKUP: bad})
+            self.prefer(api).fetch([("1", Condition.NM)])
+            self.assertEqual(api.keys(), [BACKUP, PRIMARY], bad)
+
+    def test_without_a_backup_the_primary_is_used(self):
+        for backup in (None, "", PRIMARY):
+            api = KeyedApi()
+            self.prefer(api, backup=backup).fetch([("1", Condition.NM)])
+            self.assertEqual(api.keys(), [PRIMARY])
+
+
 if __name__ == "__main__":
     unittest.main()

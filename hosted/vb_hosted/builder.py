@@ -157,7 +157,7 @@ class Builder:
             os.remove(usage_file)
         flags += ["--usage-file", usage_file]
         p = self.run([sys.executable, os.path.join(self.root, "scripts", "build.py"), csv_path, *flags], cwd=self.root,
-                     env=self._env(), capture_output=True, text=True, timeout=840 if mode != "images" else IMAGE_CHUNK + IMAGE_MARGIN - 30)
+                     env=self._env(trigger), capture_output=True, text=True, timeout=840 if mode != "images" else IMAGE_CHUNK + IMAGE_MARGIN - 30)
         out = (p.stdout or "") + (p.stderr or "")
         self._log_usage(sub, trigger, usage_file)
         summary = IMAGE_SUMMARY.search(out)
@@ -235,7 +235,7 @@ class Builder:
                     tar.add(os.path.join(self.cache, n), arcname=n)
             self._cache_etag = self.objects.put(keys.SHARED_CACHE, buf.getvalue(), "application/gzip")
 
-    def _env(self) -> Dict[str, str]:
+    def _env(self, trigger: str = "") -> Dict[str, str]:
         if self._keys is None:
             self._keys = {}
             for name, arn in (("JUSTTCG_API_KEY", self.s.justtcg_secret_arn), ("JUSTTCG_BACKUP_API_KEY", self.s.justtcg_backup_secret_arn),
@@ -245,6 +245,9 @@ class Builder:
                     self._keys[name] = value
         env = {k: v for k, v in os.environ.items() if k not in ("JUSTTCG_API_KEY", "JUSTTCG_BACKUP_API_KEY", "PKMNPRICES_API_KEY")}
         env.update(self._keys)
+        env.pop("JUSTTCG_PREFER_BACKUP", None)
+        if trigger == "nightly" and "JUSTTCG_BACKUP_API_KEY" in self._keys:
+            env["JUSTTCG_PREFER_BACKUP"] = "1"   # nightly spends the backup key first, falling back to the primary
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         return env
 

@@ -138,15 +138,17 @@ def _code(res: HttpResult) -> Optional[str]:
 
 class JustTcgClient:
     """Uses the primary key and, once it is rejected (401/403) or its daily or monthly quota is spent, the backup key for the rest
-    of the run. Sends at most `per_minute` requests a minute (the plan's own limit once the first answer reports it), waits out a
+    of the run. prefer_backup reverses that order (the nightly refresh), falling back to the primary. Sends at most `per_minute` requests a minute (the plan's own limit once the first answer reports it), waits out a
     per-minute 429 and tries again, and stops sending for good once the daily or monthly quota is spent."""
 
     def __init__(self, api_key: str, max_requests: int = 30, request: Callable[..., HttpResult] = request_json,
                  pace: float = 0.5, sleep: Callable[[float], None] = time.sleep, per_minute: int = FREE_PER_MINUTE,
                  clock: Callable[[], float] = time.monotonic, max_searches: int = MAX_SEARCHES,
-                 warn: Callable[[str], None] = warn_stderr, backup_api_key: Optional[str] = None):
-        self._keys: List[Tuple[str, str]] = []   # (env name, key): the primary first, the backup only when it differs
-        for name, key in ((PRIMARY_ENV, api_key), (BACKUP_ENV, backup_api_key)):
+                 warn: Callable[[str], None] = warn_stderr, backup_api_key: Optional[str] = None,
+                 prefer_backup: bool = False):
+        self._keys: List[Tuple[str, str]] = []   # (env name, key): the primary first (the backup first when prefer_backup), a repeat dropped
+        order = [(PRIMARY_ENV, api_key), (BACKUP_ENV, backup_api_key)]
+        for name, key in (reversed(order) if prefer_backup else order):
             key = (key or "").strip()
             if key and key not in [k for _, k in self._keys]:
                 self._keys.append((name, key))

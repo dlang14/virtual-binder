@@ -829,7 +829,8 @@ def price_rows(entries, pools, args):
     fetch = lambda url, name: get_json(url, name, max_age=lambda d: catalog_max_age(name, d), stale_ok=True)
     provider = None if offline or not justtcg_keys else JustTcgClient(
         keys.get("JUSTTCG_API_KEY", ""), args.max_justtcg_requests, max_searches=args.max_justtcg_searches,
-        backup_api_key=keys.get("JUSTTCG_BACKUP_API_KEY"))
+        backup_api_key=keys.get("JUSTTCG_BACKUP_API_KEY"),
+        prefer_backup=os.environ.get("JUSTTCG_PREFER_BACKUP", "").strip() == "1")   # set by the hosted builder for nightly builds
     catalog = CardCatalog(fetch, None if offline else keys.get("PKMNPRICES_API_KEY"),
                           TtlCache(os.path.join(CACHE, "pricing_search.json"), 7 * 86400), max_pkmn_requests=args.max_pkmnprices_requests,
                           justtcg=provider)
