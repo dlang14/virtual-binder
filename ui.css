@@ -521,10 +521,19 @@ html .content > main{padding-left:0;padding-right:0}
 .ac-results .add-status{display:flex;align-items:center;gap:8px;min-height:20px;margin:10px 2px 12px;color:var(--ink-2)}
 .ac-spin{flex:none;width:14px;height:14px;border:2.5px solid rgba(35,71,232,.25);border-top-color:var(--blue);border-radius:50%}
 .ac-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px}
-.ac-tile{display:flex;flex-direction:column;gap:3px;min-width:0;padding:8px 8px 12px;border:0;border-radius:14px;background:#fff;text-align:left;font:inherit;color:inherit;cursor:pointer;box-shadow:0 1px 2px rgba(22,24,29,.06)}
+.ac-tile{position:relative;display:flex;flex-direction:column;gap:3px;min-width:0;padding:8px 8px 12px;border-radius:14px;background:#fff;box-shadow:0 1px 2px rgba(22,24,29,.06)}
 .ac-tile:hover{box-shadow:0 0 0 1.5px #B8BCC4}
 .ac-tile.on{box-shadow:0 0 0 2.5px var(--blue)}
-.ac-tile:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.ac-card{display:flex;flex-direction:column;gap:3px;width:100%;min-width:0;padding:0;border:0;border-radius:8px;background:none;text-align:left;font:inherit;color:inherit;cursor:pointer}
+.ac-card:focus-visible{outline:3px solid var(--blue);outline-offset:4px}
+/* the Wishlist heart in the picture's top right corner, as on Set completion (.cwish) */
+.ac-wish{position:absolute;top:14px;right:14px;z-index:1;display:flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:50%;
+  background:rgba(255,255,255,.92);color:#C2185B;cursor:pointer;box-shadow:0 2px 8px rgba(22,24,29,.28)}
+.ac-wish:hover{background:#fff;transform:scale(1.08)}
+.ac-wish.on{background:#C2185B;color:#fff}
+.ac-wish:focus-visible{outline:3px solid #fff;outline-offset:1px;box-shadow:0 0 0 5px #C2185B}
+.ac-wish svg{display:block;width:14px;height:14px}
+@media (hover:none){.ac-wish{width:36px;height:36px}.ac-wish svg{width:18px;height:18px}}
 .ac-art{position:relative;display:block;aspect-ratio:63/88;margin-bottom:6px;border-radius:8px;background:var(--well);overflow:hidden}
 .ac-art img,.ac-art .noimg{display:flex;width:100%;height:100%;object-fit:contain}
 .ac-art .noimg{align-items:center;justify-content:center;font-size:12px;color:var(--ink-3)}

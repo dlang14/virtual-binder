@@ -8,7 +8,7 @@ Then open http://127.0.0.1:8123 (it listens on this computer only). It serves on
 never your CSV or cache. The routes are thin wrappers over manage.CollectionService:
 
     GET    /api/health
-    GET    /api/catalog/search?q=&set=&setId=&number=&sort=newest|oldest|price_desc|price_asc&rarity=&offset=
+    GET    /api/catalog/search?q=&set=&setId=&number=&sort=newest|oldest|price_desc|price_asc&rarity=&offset=&limit=
     GET    /api/catalog/card?id=                     one card by TCGdex id, shaped like a search result
     POST   /api/collection/entries            {"cardId", "condition", "qty", "notes", "printing"}
     PATCH  /api/collection/entries/<row key>  {"condition"?, "qty"?}
@@ -144,6 +144,7 @@ def make_handler(service, web_root=ROOT, rebuilder=None):
                 return rebuilder.status() if rebuilder else {"state": "idle"}
             if (method, url.path) == ("GET", "/api/catalog/search"):
                 return service.search(q.get("q", ""), q.get("set", ""), q.get("number", ""), offset=max(int(q.get("offset", 0) or 0), 0),
+                                      limit=int(q.get("limit") or 24),
                                       set_id=q.get("setId", ""), order=q.get("sort", "newest") or "newest", rarity=q.get("rarity", ""))
             if (method, url.path) == ("GET", "/api/catalog/card"):
                 return service.card(q.get("id", ""))

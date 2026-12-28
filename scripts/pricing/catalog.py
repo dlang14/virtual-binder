@@ -290,7 +290,7 @@ class CardCatalog:
         return next((o.tcgplayer_id for o in cls.printings_in(detail) if alnum(o.tag) == alnum(tag) and o.tcgplayer_id), None)
 
     def browse(self, name: str, set_name: Optional[str] = None, number: Optional[str] = None,
-               limit: int = 12, offset: int = 0, set_id: Optional[str] = None, order: str = "newest",
+               limit: int = 24, offset: int = 0, set_id: Optional[str] = None, order: str = "newest",
                rarity: Optional[str] = None) -> Tuple[List[CatalogCard], int]:
         """One page of TCGdex cards, and how many match in all: cards whose name contains `name`, or with no name every card
         of the set `set_id` (an exact TCGdex set id, from a set picker). `set_name` (typed) and `rarity` (a RARITY_GROUPS
@@ -334,7 +334,7 @@ class CardCatalog:
             ordered = priced + [c for c in cards if _price_key(c) is None]
             return ordered[offset:offset + limit], len(rows)
         page = rows[offset:offset + limit]
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=12) as pool:
             details = list(pool.map(lambda b: self.tcgdex_card(b["id"]), page))
         return [self.card_from_detail(d) for d in details if d], len(rows)
 
