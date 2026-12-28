@@ -10,7 +10,8 @@
   var $ = VB.$, esc = VB.esc, money = VB.money;
   var CONDS = [["NM", "Near Mint"], ["LP", "Lightly Played"], ["MP", "Moderately Played"], ["HP", "Heavily Played"], ["DMG", "Damaged"]];
   var WEAR = {}; CONDS.forEach(function (c) { WEAR[c[0]] = c[1]; });
-  var POCKET = /tcg pocket/i;   // digital-only cards: left out of search and of the set picker
+  var POCKET = /tcg pocket/i;
+  var PAGE = 24;   // results per page: 6 rows of 4 on a laptop, 12 rows of 2 on a phone; Show more adds as many again   // digital-only cards: left out of search and of the set picker
   var view = $("addView"), up = false, drawn = null, changes = 0, build = null, timer = null, dest = "collection", pendingQ = "";
   var fresh = "", gen = 0, waiters = [];   // fresh: "" until the build ends, then "loading", "done" or "failed"
   var q = { name: "", setId: "", setName: "", number: "", sort: "newest", rarity: "" };   // the search on screen
@@ -94,19 +95,28 @@
     return c.image ? '<img loading="lazy" src="' + esc(c.image) + '" alt="" data-srcs="' + esc(JSON.stringify([{ u: c.image, s: "db" }])) + '" data-i="0" data-fb-html="No image">'
       : '<span class="noimg">No image</span>';
   }
+  // A tile is the card (a button that opens the Add panel) plus, in its top right corner, a heart that puts the card on the
+  // Wishlist (any printing) or takes it off, as on Set completion. Two buttons side by side: a button can't hold another.
+  function heartHTML(c) {
+    var W = VB.wishlist; if (!W) return "";
+    var on = W.has(c.id), what = c.name + " (" + c.set + " #" + c.number + ")";
+    return '<button type="button" class="ac-wish' + (on ? " on" : "") + '" data-wish="' + esc(c.id) + '" aria-pressed="' + on + '" aria-label="' +
+      esc((on ? "Remove " : "Add ") + what + (on ? " from your Wishlist" : " to your Wishlist")) + '" title="' + (on ? "On your Wishlist: click to remove" : "Add to your Wishlist") + '">' +
+      W.heartSvg(on) + "</button>";
+  }
   function tileHTML(c, on) {
     var own = ownedQty(c.id), pr = priceText(c.price);
-    return '<button type="button" class="ac-tile' + (on ? " on" : "") + '" data-pick="' + esc(c.id) + '" aria-pressed="' + on + '" aria-label="' +
+    return '<div class="ac-tile' + (on ? " on" : "") + '"><button type="button" class="ac-card" data-pick="' + esc(c.id) + '" aria-pressed="' + on + '" aria-label="' +
       esc(c.name + ", " + c.set + " #" + c.number + (pr ? ", " + pr : "") + (own ? ", you own " + own : "")) + '">' +
       '<span class="ac-art">' + artHTML(c) + (own ? '<span class="ac-own">Own ×' + own + "</span>" : "") + (pr ? '<span class="ac-pr">' + esc(pr) + "</span>" : "") + "</span>" +
-      '<span class="ac-n">' + esc(c.name) + '</span><span class="ac-m">' + esc(c.set + " · #" + c.number) + "</span></button>";
+      '<span class="ac-n">' + esc(c.name) + '</span><span class="ac-m">' + esc(c.set + " · #" + c.number) + "</span></button>" + heartHTML(c) + "</div>";
   }
   var SKELETON = '<span class="ac-tile sk" aria-hidden="true"><span class="ac-art"></span><i></i><i></i></span>';
   function visible() { return hideOwned && dest === "collection" ? shown.filter(function (c) { return !ownedQty(c.id); }) : shown; }
   function paintResults() {
     var grid = $("addResults"); if (!grid) return;
     var cur = main && main.card(), a = document.activeElement, keep = a && grid.contains(a) ? a.getAttribute("data-pick") : null;
-    grid.innerHTML = searching && !shown.length ? new Array(9).join(SKELETON)
+    grid.innerHTML = searching && !shown.length ? new Array(PAGE + 1).join(SKELETON)
       : visible().map(function (c) { return tileHTML(c, !!cur && cur.id === c.id); }).join("");
     if (keep) { var t = grid.querySelector('[data-pick="' + cssq(keep) + '"]'); if (t) t.focus({ preventScroll: true }); }
     paintStatus();
@@ -148,7 +158,7 @@
     }
     paintResults();
     var qs = "q=" + encodeURIComponent(q.name) + "&setId=" + encodeURIComponent(q.setId) + "&number=" + encodeURIComponent(q.number) +
-      "&sort=" + q.sort + "&rarity=" + encodeURIComponent(q.rarity) + "&offset=" + offset;
+      "&sort=" + q.sort + "&rarity=" + encodeURIComponent(q.rarity) + "&offset=" + offset + "&limit=" + PAGE;
     api("GET", "/api/catalog/search?" + qs).then(function (out) {
       if (my !== seq) return;
       shown = shown.concat(out.results); total = out.total; needFx(out.results);
@@ -257,6 +267,7 @@
       var c = st.card, prints = st.dest === "wishlist" ? [{ label: "" }].concat(c.printings) : [];
       var on = W.toggle(wishItem(c, (prints[st.print] || {}).label));
       st.msg = on ? "Added to your Wishlist." : "Removed from your Wishlist."; st.err = false; draw();
+      if (o.onWish) o.onWish();   // the tile's heart shows it too
     }
     host.addEventListener("click", function (ev) {
       var t = ev.target, b; if (!st) return;
@@ -336,6 +347,7 @@
     var f = $("addForm");
     f.elements.q.value = q.name; f.elements.number.value = q.number; f.elements.sort.value = q.sort; f.elements.rarity.value = q.rarity;
     main = makePanel($("acPanel"), { back: $("acBack"), empty: '<p class="ac-empty">Pick a card to choose its printing and condition, then add it.</p>',
+      onWish: paintResults,
       onClose: function (id) {
         paintResults();
         var t = $("addResults").querySelector('[data-pick="' + cssq(id) + '"]'); if (t) t.focus({ preventScroll: true });
@@ -357,6 +369,15 @@
       if ((b = t.closest("[data-dest]"))) { dest = b.getAttribute("data-dest") === "wishlist" ? "wishlist" : "collection"; syncDestUI(); return; }
       if (t.closest("#acSet")) { if (pop) closePicker(true); else openPicker(); return; }
       if ((b = t.closest("[data-set]"))) { chooseSet(b.getAttribute("data-set"), b.getAttribute("data-name")); return; }
+      if ((b = t.closest("[data-wish]")) && VB.wishlist) {   // a tile's heart: Wishlist on or off, without opening the card
+        var wid = b.getAttribute("data-wish"), wc = shown.filter(function (x) { return x.id === wid; })[0];
+        if (!wc) return;
+        VB.wishlist.toggle(wishItem(wc, ""));
+        b.outerHTML = heartHTML(wc);
+        var nb = view.querySelector('[data-wish="' + cssq(wid) + '"]'); if (nb) nb.focus({ preventScroll: true });
+        if (main && main.card() && main.card().id === wid) main.refresh();   // the open panel's heart too
+        return;
+      }
       if ((b = t.closest("[data-pick]")) && main) {
         var id = b.getAttribute("data-pick"), c = shown.filter(function (x) { return x.id === id; })[0];
         if (c) { main.open(c, dest); paintResults(); }

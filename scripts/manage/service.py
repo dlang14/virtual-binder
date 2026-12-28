@@ -24,6 +24,7 @@ from .store import CsvCollection, Row
 
 MAX_QTY, MAX_NOTE = 999, 200
 CARD_ID = re.compile(r"^[A-Za-z0-9._+-]{1,40}$")
+PAGE, MAX_PAGE = 24, 48   # search results per page: the default, and the most one request may ask for
 SET_ID = re.compile(r"^[A-Za-z0-9._-]{1,32}$")   # a TCGdex set id: base1, sv03.5, 30th-c, P-A
 STALE = "that row is no longer in the collection file; rebuild and reload the page"
 
@@ -98,7 +99,7 @@ class CollectionService:
         self.printed_numbers = printed_numbers or {}
 
     # ---------------------------------------------------------- search
-    def search(self, name: str, set_name: str = "", number: str = "", limit: int = 12, offset: int = 0,
+    def search(self, name: str, set_name: str = "", number: str = "", limit: int = PAGE, offset: int = 0,
                set_id: str = "", order: str = "newest", rarity: str = "") -> dict:
         """A page of cards whose name contains `name`, or with no name every card of the set `set_id`, each with its TCGdex
         market price. Newest sets first; `order` "oldest", "price_desc" or "price_asc" turns that round or sorts by price.
@@ -110,6 +111,7 @@ class CollectionService:
             raise ServiceError(400, "type at least two letters of a card name, or pick a set to see all its cards")
         if order not in SORTS:
             raise ServiceError(400, "sort is " + ", ".join(SORTS))
+        limit = max(1, min(int(limit), MAX_PAGE))
         if rarity and rarity not in RARITY_GROUPS:
             raise ServiceError(400, "rarity is one of " + ", ".join(RARITY_GROUPS))
         try:

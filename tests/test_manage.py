@@ -214,6 +214,14 @@ class Search(Base):
         self.assertEqual(cm.exception.status, 400)
         self.assertIn("pick a set or a rarity", str(cm.exception))
 
+    def test_a_page_is_24_cards_and_at_most_48(self):
+        self.fetch.pages["dexsearch_manymon__.json"] = [{"id": f"mm-{i}"} for i in range(1, 61)]
+        fetched = lambda: [u for u in self.fetch.urls if "/cards/mm-" in u]
+        self.assertEqual(self.svc.search("Manymon")["total"], 60)
+        self.assertEqual(len(fetched()), 24)   # only the page's cards are fetched in full
+        self.svc.search("Manymon", limit=100)   # capped
+        self.assertEqual(len(fetched()), 24 + 48)
+
     def test_a_bad_set_id_rarity_or_sort_is_a_clean_error(self):
         for kw in ({"set_id": "../x"}, {"order": "price"}, {"rarity": "legendary"}):
             with self.assertRaises(ServiceError) as cm:
