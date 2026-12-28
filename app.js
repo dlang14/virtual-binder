@@ -18,9 +18,43 @@
   var numKey = function (n) { var m = /^([A-Za-z]*)(\d+)/.exec(String(n || "")); return m ? [m[1].toUpperCase(), +m[2]] : ["~", 1e9]; };
 
 
-  // ---- group CSV rows into pockets (one pocket per distinct card + variant + grade) ----
-  var setsByKey = {};
-  D.sets.forEach(function (s) { setsByKey[s.key] = s; s.slotIndex = {}; (s.completeList || []).forEach(function (c, i) { if (!(c.slot in s.slotIndex)) s.slotIndex[c.slot] = i; }); });
+  // ---- derived from the page data: pockets (one per distinct card + variant + grade) and lookups ----
+  // Built at load, and again when setData() brings a rebuilt page. The containers keep their identity, because the
+  // feature scripts hold references to them (VB.pockets, VB.pocketByKey, VB.setsByKey, ...).
+  var setsByKey = {}, pockets = [], byKey = {}, setPos = {}, byEntryKey = {}, byPcId = {}, un = [], costRows = [], gain = 0;
+  function clear(o) { Object.keys(o).forEach(function (k) { delete o[k]; }); }
+  function derive() {
+    [setsByKey, byKey, setPos, byEntryKey, byPcId].forEach(clear);
+    D.sets.forEach(function (s, i) {
+      setsByKey[s.key] = s; setPos[s.key] = i;
+      s.slotIndex = {}; (s.completeList || []).forEach(function (c, j) { if (!(c.slot in s.slotIndex)) s.slotIndex[c.slot] = j; });
+    });
+    var map = {}, list = [];
+    D.entries.forEach(function (e, i) {
+      byEntryKey[e.key] = i; (byPcId[e.pcId] = byPcId[e.pcId] || []).push(i);
+      if (!e.match) return;
+      var k = e.console + "|" + e.match.id + "|" + (e.variant || "") + "|" + e.grade, p = map[k];
+      if (!p) {
+        p = map[k] = { key: k, set: e.console, name: e.name, variant: e.variant, number: e.number, grade: e.grade, graded: e.graded,
+          images: e.images || [], match: e.match, slot: e.slot, qty: 0, valueCents: 0, rows: [] };
+        list.push(p);
+      }
+      p.qty += e.qty; p.valueCents += e.valueCents; p.rows.push(e);
+    });
+    list.forEach(function (p) {
+      p.unitCents = p.qty ? Math.round(p.valueCents / p.qty) : p.valueCents;
+      var s = setsByKey[p.set];
+      p.order = s && p.slot in s.slotIndex ? s.slotIndex[p.slot] : 1e6 + numKey(p.number)[1];
+      p.hay = [p.name, p.variant, "#" + p.number, p.number, s ? s.name : p.set, p.grade, p.match.apiName].join(" ").toLowerCase();
+      p.added = p.rows.reduce(function (a, r) { return (r.dateEntered || "") > a ? r.dateEntered : a; }, "");
+      byKey[p.key] = p;
+    });
+    pockets.length = 0; Array.prototype.push.apply(pockets, list);
+    un.length = 0; D.entries.forEach(function (e) { if (!e.match) un.push(e); });
+    costRows = D.entries.filter(function (e) { return e.costCents > 0; });
+    gain = costRows.reduce(function (a, e) { return a + e.valueCents - e.costCents; }, 0);
+  }
+  derive();
 
   // ---- images: card database image first, then PriceCharting's photo, then artwork / a labeled sleeve ----
   // srcs = e.images from build.py ([{img, thumb, source: "db" | "pc"}]). If a URL fails to load, the
@@ -67,29 +101,8 @@
     else { z.src = ""; z.style.display = "none"; }
   }
 
-  var pockets = {};
-  D.entries.forEach(function (e) {
-    if (!e.match) return;
-    var k = e.console + "|" + e.match.id + "|" + (e.variant || "") + "|" + e.grade;
-    var p = pockets[k];
-    if (!p) {
-      p = pockets[k] = { key: k, set: e.console, name: e.name, variant: e.variant, number: e.number, grade: e.grade, graded: e.graded,
-        images: e.images || [], match: e.match, slot: e.slot, qty: 0, valueCents: 0, rows: [] };
-    }
-    p.qty += e.qty; p.valueCents += e.valueCents; p.rows.push(e);
-  });
-  pockets = Object.keys(pockets).map(function (k) { return pockets[k]; });
-  pockets.forEach(function (p) {
-    p.unitCents = p.qty ? Math.round(p.valueCents / p.qty) : p.valueCents;
-    var s = setsByKey[p.set];
-    p.order = s && p.slot in s.slotIndex ? s.slotIndex[p.slot] : 1e6 + numKey(p.number)[1];
-    p.hay = [p.name, p.variant, "#" + p.number, p.number, s ? s.name : p.set, p.grade, p.match.apiName].join(" ").toLowerCase();
-  });
-
   // ---- sidebar footer ----
   var T = D.totals, PR = D.pricing || {};
-  var costRows = D.entries.filter(function (e) { return e.costCents > 0; });
-  var gain = costRows.reduce(function (a, e) { return a + e.valueCents - e.costCents; }, 0);
   var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   // D.generated is build.py's local "YYYY-MM-DD HH:MM TZ"; shown as written, not converted to the viewer's zone.
   function builtAt(g) {
@@ -98,16 +111,17 @@
     var h = +m[4];
     return MON[+m[2] - 1] + " " + (+m[3]) + ", " + ((h + 11) % 12 + 1) + ":" + m[5] + " " + (h < 12 ? "AM" : "PM");
   }
-  var builtLabel = builtAt(D.generated);
-  $("sideFoot").innerHTML = (PR.priced || PR.kept ? "TCGplayer prices via JustTCG" : "PriceCharting prices") + (builtLabel ? "<br>Last build " + builtLabel : "");
+  function paintSideFoot() {
+    var builtLabel = builtAt(D.generated);
+    $("sideFoot").innerHTML = (PR.priced || PR.kept ? "TCGplayer prices via JustTCG" : "PriceCharting prices") + (builtLabel ? "<br>Last build " + builtLabel : "");
+  }
+  paintSideFoot();
 
   // ---- binder colors and summaries (Home, Binders, Value and card pages share these) ----
   var PALETTE = ["#2347E8", "#0F7C6E", "#C23B2E", "#9A5B05", "#5B2F9E", "#B0287A", "#C9581E", "#3A3F47", "#5E7F1E", "#1F6FB2"];
   // Sets take palette colors in set order so neighbours differ; other ids (your binders) hash into the palette.
   function colorFor(id) { if (setPos[id] != null) return PALETTE[setPos[id] % PALETTE.length]; var h = 0; String(id).split("").forEach(function (c) { h = (h * 31 + c.charCodeAt(0)) >>> 0; }); return PALETTE[h % PALETTE.length]; }
   var REGION_COLORS = { kanto: "#0F7C6E", johto: "#9A5B05", hoenn: "#C23B2E", sinnoh: "#2F45B5", unova: "#3A3F47", kalos: "#B0287A", alola: "#C9581E", galar: "#5B2F9E", paldea: "#5E7F1E" };
-  var setPos = {}; D.sets.forEach(function (s, i) { setPos[s.key] = i; });
-  pockets.forEach(function (p) { p.added = p.rows.reduce(function (a, r) { return (r.dateEntered || "") > a ? r.dateEntered : a; }, ""); });
   function coverOf(list) { var best = null; list.forEach(function (p) { if (p.images && p.images.length && (!best || p.unitCents > best.unitCents)) best = p; }); return best ? best.images : null; }
   function setSummary(s) {
     var mine = pockets.filter(function (p) { return p.set === s.key; }), slots = {}, val = 0, qty = 0;
@@ -203,8 +217,7 @@
     return "<dt>Price</dt><dd>" + lines.join("<br>") + "</dd>";
   }
   // ---- set binders: one per set, plus "all" for the whole collection; 4×4 pages, two at a time ----
-  var byKey = {}; pockets.forEach(function (p) { byKey[p.key] = p; });
-  var bstate = { id: null, q: "", sort: "number", missing: true, at: 0, sel: null, jump: false };
+  var bstate ={ id: null, q: "", sort: "number", missing: true, at: 0, sel: null, jump: false };
   var EMPTY = '<div class="vslot empty"></div>';
   function ownSlot(p) {
     return '<div class="vslot own' + pcCls(p.images) + (bstate.sel === p.key ? " sel" : "") + '" role="button" tabindex="0" data-k="' + esc(p.key) + '" title="' +
@@ -351,16 +364,16 @@
   document.addEventListener("keydown", function (e) { if (e.key === "Escape") $("zoom").hidden = true; });
 
   // ---- unmatched (shown under the All cards binder) + footer ----
-  var un = D.entries.filter(function (e) { return !e.match; });
-  if (un.length) {
-    $("unmatched").innerHTML = "<h2>Not matched (" + un.length + ")</h2><p>These rows are in the export but weren't found in the Pokémon TCG API or TCGdex yet, usually because the cards are too new.</p>" +
+  function paintFoot() {
+    $("unmatched").innerHTML = !un.length ? "" : "<h2>Not matched (" + un.length + ")</h2><p>These rows are in the export but weren't found in the Pokémon TCG API or TCGdex yet, usually because the cards are too new.</p>" +
       '<table><thead><tr><th></th><th>Card</th><th>Set</th><th class="r">Qty</th><th class="r">Value</th></tr></thead><tbody>' +
       un.map(function (e) { return '<tr><td class="uimg">' + (e.images && e.images.length ? '<span class="src-pc">' + imgTag(e.images, { lazy: true, alt: e.product }) + "</span>" : "") + "</td><td>" + esc(e.product) + "</td><td>" + esc(e.console.replace(/^Pokemon /, "")) + '</td><td class="r">' + e.qty + '</td><td class="r">' + money(e.valueCents) + "</td></tr>"; }).join("") +
       "</tbody></table>";
+    $("foot").textContent = "Prices are TCGplayer market prices from JustTCG at each card's own condition (from your notes: no note = Near Mint) and printing, per card. " +
+      "Where that exact price doesn't exist the card shows a labelled PriceCharting price from your export (the row price ÷ quantity, not condition-adjusted) or no price; nothing is converted or borrowed from another condition. Card images and set lists come from the Pokémon TCG API and TCGdex. " +
+      (costRows.length ? "Cost basis is tracked on " + costRows.length + " entries: " + (gain >= 0 ? "+" : "−") + money(Math.abs(gain)) + " against current value." : "");
   }
-  $("foot").textContent = "Prices are TCGplayer market prices from JustTCG at each card's own condition (from your notes: no note = Near Mint) and printing, per card. " +
-    "Where that exact price doesn't exist the card shows a labelled PriceCharting price from your export (the row price ÷ quantity, not condition-adjusted) or no price; nothing is converted or borrowed from another condition. Card images and set lists come from the Pokémon TCG API and TCGdex. " +
-    (costRows.length ? "Cost basis is tracked on " + costRows.length + " entries: " + (gain >= 0 ? "+" : "−") + money(Math.abs(gain)) + " against current value." : "");
+  paintFoot();
 
 
   // ---- Pokédex tabs: one 4x4 binder per region, in National Dex order, one face card per species ----
@@ -368,11 +381,13 @@
   // Picks are keyed by National Dex number -> entry.key (PriceCharting id + row details from build.py),
   // so they survive reloads, rebuilds, and new exports, and old Kanto picks carry over unchanged.
   var DEX = D.dex || [], REG = D.regions || [];
-  var regByKey = {}; REG.forEach(function (r) { regByKey[r.key] = r; });
-  var curReg = REG[0];
+  var regByKey = {}, curReg = null;
+  function indexRegions() {   // after setData, the region objects are new ones: find the open region again by key
+    clear(regByKey); REG.forEach(function (r) { regByKey[r.key] = r; });
+    curReg = (curReg && regByKey[curReg.key]) || REG[0];
+  }
+  indexRegions();
   var PKEY = "pokemonBinder.kantoPicks.v1"; // name kept so picks saved before the region tabs still load
-  var byEntryKey = {}, byPcId = {};
-  D.entries.forEach(function (e, i) { byEntryKey[e.key] = i; (byPcId[e.pcId] = byPcId[e.pcId] || []).push(i); });
   var defaults = D.defaultPicks || {};
   var saved = {}, storageOK = true;
   try { saved = JSON.parse(localStorage.getItem(PKEY) || "{}") || {}; } catch (err) { storageOK = false; }
@@ -626,19 +641,63 @@
     if (curTab === "dex") refreshDex(); else if (curTab && EXT[curTab]) EXT[curTab].show(curArg);
   });
 
-  // Images found after the page loaded (the hosted site's image fill), by row key: fill in rows that had none
-  // (pockets share the row's images array) and redraw the open tab. Returns how many rows changed.
-  function addImages(found) {
-    var n = 0;
-    D.entries.forEach(function (e) {
-      var im = found[e.key];
-      if (!im || !im.length || (e.images && e.images.length)) return;
-      if (!e.images) e.images = [];
-      Array.prototype.push.apply(e.images, im); n++;
+  // ---- live updates: swap in rebuilt page data without reloading the page ----
+  // After a card change, an upload or an image fill, the server rebuilds binder-data.js. refreshData() loads that file,
+  // setData() copies it into D in place (the feature scripts hold D, D.totals, D.history, VB.pockets, ... by reference),
+  // derives everything again, lets the feature scripts redo their own lookups (onData), and redraws the open tab.
+  var dataHooks = [];
+  var QUIET = { add: 1, wishlist: 1, friends: 1, account: 1, admin: 1 };   // tabs that don't show the collection, or would lose what you typed
+  var isPlain = function (x) { return !!x && typeof x === "object" && !Array.isArray(x); };
+  function fill(dst, src) {   // replace dst's contents with src's, keeping dst itself
+    if (Array.isArray(dst)) { dst.length = 0; Array.prototype.push.apply(dst, src || []); return; }
+    clear(dst); Object.keys(src || {}).forEach(function (k) { dst[k] = src[k]; });
+  }
+  function setData(fresh) {
+    if (!fresh || fresh === D || !Array.isArray(fresh.entries)) return false;
+    Object.keys(D).forEach(function (k) { if (!(k in fresh)) delete D[k]; });
+    Object.keys(fresh).forEach(function (k) {
+      var a = D[k], b = fresh[k];
+      if ((Array.isArray(a) && Array.isArray(b)) || (isPlain(a) && isPlain(b))) fill(a, b); else D[k] = b;
     });
-    if (n && curTab === "dex") refreshDex();
-    else if (n && curTab && EXT[curTab] && curTab !== "account" && curTab !== "admin") EXT[curTab].show(curArg);
-    return n;
+    if (D.dex !== DEX) { fill(DEX, D.dex); D.dex = DEX; }
+    if (D.regions !== REG) { fill(REG, D.regions); D.regions = REG; }
+    T = D.totals; PR = D.pricing || {}; defaults = D.defaultPicks || {};
+    derive(); indexRegions(); paintSideFoot(); paintFoot();
+    if (openDex && !(DEX[openDex - 1] && DEX[openDex - 1].cards.length)) { openDex = null; $("zoom").hidden = true; }   // its last card is gone
+    dataHooks.forEach(function (f) { try { f(); } catch (err) { console.error(err); } });
+    redraw();
+    return true;
+  }
+  function redraw() {
+    if (!curTab || QUIET[curTab]) return;
+    if (curTab !== "dex") $("dexView").innerHTML = "";   // its header (species count) is drawn once; the next visit draws it again
+    var view = $(VIEWS[curTab][0]), f = document.activeElement;
+    // Don't pull a field out from under someone typing in it; the next time the tab opens it draws the new data.
+    if (view && f && view.contains(f) && /^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName)) return;
+    if (curTab === "dex") { $("dexView").innerHTML = ""; refreshDex(); }
+    else EXT[curTab].show(curArg);
+  }
+  // Runs a page-data script (binder-data.js sets window.BINDER_DATA) and returns its data, leaving the running app's copy in place.
+  function loadDataScript(url) {
+    return new Promise(function (ok, fail) {
+      var keep = window.BINDER_DATA, s = document.createElement("script");
+      var done = function () { var got = window.BINDER_DATA; window.BINDER_DATA = keep; s.remove(); return got; };
+      s.src = url;
+      s.onload = function () { var got = done(); if (got && got !== keep) ok(got); else fail(new Error("the page data didn't load")); };
+      s.onerror = function () { done(); fail(new Error("couldn't load the page data")); };
+      document.head.appendChild(s);
+    });
+  }
+  // The hosted site sets window.VB_LOAD_DATA (it asks the API where the data is); locally it's binder-data.js next to the page.
+  var loadChain = Promise.resolve(), queuedLoad = null;
+  function refreshData() {
+    if (queuedLoad) return queuedLoad;   // one that hasn't started yet will already get the newest data
+    var p = loadChain.then(function () {
+      queuedLoad = null;
+      return window.VB_LOAD_DATA ? window.VB_LOAD_DATA() : loadDataScript("binder-data.js?t=" + Date.now());
+    }).then(setData);
+    queuedLoad = p; loadChain = p.catch(function () {});
+    return p;
   }
 
   // Inline SVG line chart with a filled area (no libraries). pts = [{date: "YYYY-MM-DD", y}], fmt formats y values.
@@ -743,7 +802,8 @@
   // Shared helpers for the feature scripts (binders.js, home.js, ...), which load after this file.
   window.VB = {
     capHTML: capHTML, chip: chip, gradeChip: gradeChip, priceChips: priceChips, priceDetail: priceDetail, WEAR: WEAR,
-    D: D, $: $, money: money, esc: esc, numKey: numKey, imgTag: imgTag, placeholder: placeholder, addImages: addImages, pcCls: pcCls, firstSrc: firstSrc, setZoomImg: setZoomImg,
+    D: D, $: $, money: money, esc: esc, numKey: numKey, imgTag: imgTag, placeholder: placeholder, pcCls: pcCls, firstSrc: firstSrc, setZoomImg: setZoomImg,
+    setData: setData, refreshData: refreshData, loadDataScript: loadDataScript, onData: function (f) { dataHooks.push(f); },
     DEX: DEX, REG: REG, byEntryKey: byEntryKey, byPcId: byPcId, setsByKey: setsByKey, showTab: showTab, go: go,
     pockets: pockets, pocketByKey: byKey, colorFor: colorFor, REGION_COLORS: REGION_COLORS, setSummary: setSummary, allSummary: allSummary, dexSummaries: dexSummaries, regionTiles: regionTiles, totalGot: totalGot,
     dexFace: function (d) { var k = DEX[d - 1]; return k && k.cards.length ? resolve(k).idx : null; }, dexJump: dexJump, pad3: pad3,

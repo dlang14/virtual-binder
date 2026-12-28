@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- No more "Reload to see it": after you add, edit or remove a card (or, on the hosted site, upload a CSV or refresh prices), the page loads the rebuilt data in place and redraws the open tab, keeping your binder or Pokédex page. The card page says **Saved.** / **Removed.** once the change shows, and a removed card's page links back to its set (or your binders if that was the set's last card). A text box you're typing in isn't redrawn under you. If the new data can't be loaded, a Reload link is offered as before. The hosted image fill uses the same path (`VB.refreshData` / `VB.setData` in `app.js`).
 - Admin: the JustTCG usage text says the backup key is used for nightly refreshes, and still as failover when the primary is out of requests or rejected.
 - Hosted: the nightly refresh uses the backup JustTCG key first and falls back to the primary when the backup is missing, rejected or out of requests; all other builds stay primary-first.
 - Fix: Wishlist TCGplayer search links for cards with no TCGplayer id (such as EUR-priced Galarian Gallery cards) search the name plus number/total (e.g. Suicune V GG38/GG70) instead of Suicune V GG38, which found nothing.
