@@ -97,9 +97,9 @@
     var el = document.getElementById("trToast");
     if (!el) { document.body.insertAdjacentHTML("beforeend", '<div id="trToast" class="tr-toast" role="status" hidden></div>'); el = document.getElementById("trToast"); }
     var sub = t ? (t.youGet.length || t.youGive.length ? "You\u2019d get " + money(t.getCents) + " for " + money(t.giveCents) + " \u00b7 " + fair(t.giveCents, t.getCents, t.friend.name).label : "") : "";
-    el.innerHTML = "<b>" + esc(text) + "</b>" + (sub && t.status !== "completed" ? "<span>" + esc(sub) + "</span>" : "") +
+    el.innerHTML = '<button type="button" class="tr-toast-x" data-toast-x aria-label="Close">\u00d7</button><b>' + esc(text) + "</b>" + (sub && t.status !== "completed" ? "<span>" + esc(sub) + "</span>" : "") +
       '<span class="tr-tact">' + (t ? '<button type="button" class="btn primary sm" data-go="trades/' + esc(t.id) + '">Open</button>' : "") +
-      '<button type="button" class="btn sm" data-toast-x>Later</button></span>';
+      (t ? '<button type="button" class="btn sm" data-toast-x>Later</button>' : "") + "</span>";
     el.hidden = false;
     clearTimeout(toastTimer); toastTimer = setTimeout(function () { el.hidden = true; }, 10000);
   }
@@ -499,7 +499,7 @@
     var sum = $id("trSum"), dock = $id("trDock");
     if (dockObs) dockObs.disconnect();
     if (!sum || !dock || !window.IntersectionObserver) return;
-    dockObs = new IntersectionObserver(function (es) { dock.classList.toggle("show", !es[0].isIntersecting); });
+    dockObs = new IntersectionObserver(function (es) { dock.classList.toggle("show", es[0].intersectionRatio < 0.5); }, { threshold: [0, 0.5, 1] });
     dockObs.observe(sum);
   }
   function sendOffer() {
