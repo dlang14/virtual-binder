@@ -39,15 +39,17 @@ button{font-family:inherit}
 .side .tabs button.on{background:#fff;font-weight:650;color:var(--ink);box-shadow:0 1px 2px rgba(22,24,29,.04)}
 .side .tabs button::before{content:"";flex:none;width:18px;height:18px;background:#5A5C5F;-webkit-mask:var(--ic) center/contain no-repeat;mask:var(--ic) center/contain no-repeat}
 .side .tabs button.on::before{background:var(--ink)}
-.tabs [data-tab=home]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M3 10.5L12 3l9 7.5V21h-6v-6H9v6H3z'/%3E%3C/svg%3E")}
-.tabs [data-tab=binders]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Crect x='4' y='4' width='6' height='16' rx='1.5'/%3E%3Crect x='14' y='4' width='6' height='16' rx='1.5'/%3E%3C/svg%3E")}
-.tabs [data-tab=wishlist]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20.5s-7.5-4.7-9.2-9.1C1.4 7.8 3.6 4.5 7 4.5c2 0 3.7 1.1 5 2.7 1.3-1.6 3-2.7 5-2.7 3.4 0 5.6 3.3 4.2 6.9-1.7 4.4-9.2 9.1-9.2 9.1z'/%3E%3C/svg%3E")}
-.tabs [data-tab=dex]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Crect x='4' y='4' width='6.5' height='6.5' rx='1.5'/%3E%3Crect x='13.5' y='4' width='6.5' height='6.5' rx='1.5'/%3E%3Crect x='4' y='13.5' width='6.5' height='6.5' rx='1.5'/%3E%3Crect x='13.5' y='13.5' width='6.5' height='6.5' rx='1.5'/%3E%3C/svg%3E")}
-.tabs [data-tab=value]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 17l6-6 4 4 8-8'/%3E%3Cpath d='M15 7h6v6'/%3E%3C/svg%3E")}
-.tabs [data-tab=completion]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M10 6h10M10 12h10M10 18h10'/%3E%3Cpath d='M3.5 6l1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17'/%3E%3C/svg%3E")}
-.tabs [data-tab=friends]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Ccircle cx='12' cy='7.5' r='3.5'/%3E%3Cpath d='M6 21c.8-4.2 3.3-6 6-6s5.2 1.8 6 6'/%3E%3Ccircle cx='4.5' cy='10' r='2.3'/%3E%3Cpath d='M1.5 19.5c.4-2.6 1.4-4 3-4'/%3E%3Ccircle cx='19.5' cy='10' r='2.3'/%3E%3Cpath d='M22.5 19.5c-.4-2.6-1.4-4-3-4'/%3E%3C/svg%3E")}
-.tabs [data-tab=account]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Ccircle cx='12' cy='8' r='4'/%3E%3Cpath d='M4 21c1-4.5 4.5-6.5 8-6.5s7 2 8 6.5'/%3E%3C/svg%3E")}
-.tabs [data-tab=admin]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M12 3l8 3v6c0 4.5-3.5 8-8 9-4.5-1-8-4.5-8-9V6z'/%3E%3C/svg%3E")}
+[data-tab=home]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M3 10.5L12 3l9 7.5V21h-6v-6H9v6H3z'/%3E%3C/svg%3E")}
+[data-tab=binders]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Crect x='4' y='4' width='6' height='16' rx='1.5'/%3E%3Crect x='14' y='4' width='6' height='16' rx='1.5'/%3E%3C/svg%3E")}
+[data-tab=wishlist]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20.5s-7.5-4.7-9.2-9.1C1.4 7.8 3.6 4.5 7 4.5c2 0 3.7 1.1 5 2.7 1.3-1.6 3-2.7 5-2.7 3.4 0 5.6 3.3 4.2 6.9-1.7 4.4-9.2 9.1-9.2 9.1z'/%3E%3C/svg%3E")}
+[data-tab=dex]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Crect x='4' y='4' width='6.5' height='6.5' rx='1.5'/%3E%3Crect x='13.5' y='4' width='6.5' height='6.5' rx='1.5'/%3E%3Crect x='4' y='13.5' width='6.5' height='6.5' rx='1.5'/%3E%3Crect x='13.5' y='13.5' width='6.5' height='6.5' rx='1.5'/%3E%3C/svg%3E")}
+[data-tab=value]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 17l6-6 4 4 8-8'/%3E%3Cpath d='M15 7h6v6'/%3E%3C/svg%3E")}
+[data-tab=completion]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M10 6h10M10 12h10M10 18h10'/%3E%3Cpath d='M3.5 6l1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17'/%3E%3C/svg%3E")}
+[data-tab=friends]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Ccircle cx='12' cy='7.5' r='3.5'/%3E%3Cpath d='M6 21c.8-4.2 3.3-6 6-6s5.2 1.8 6 6'/%3E%3Ccircle cx='4.5' cy='10' r='2.3'/%3E%3Cpath d='M1.5 19.5c.4-2.6 1.4-4 3-4'/%3E%3Ccircle cx='19.5' cy='10' r='2.3'/%3E%3Cpath d='M22.5 19.5c-.4-2.6-1.4-4-3-4'/%3E%3C/svg%3E")}
+[data-tab=account]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Ccircle cx='12' cy='8' r='4'/%3E%3Cpath d='M4 21c1-4.5 4.5-6.5 8-6.5s7 2 8 6.5'/%3E%3C/svg%3E")}
+[data-tab=admin]{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M12 3l8 3v6c0 4.5-3.5 8-8 9-4.5-1-8-4.5-8-9V6z'/%3E%3C/svg%3E")}
+.tabs .more{--ic:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black'%3E%3Ccircle cx='5' cy='12' r='2'/%3E%3Ccircle cx='12' cy='12' r='2'/%3E%3Ccircle cx='19' cy='12' r='2'/%3E%3C/svg%3E")}
+.side .tabs .more,.more-sheet{display:none}   /* phones only: see the 760px rules */
 .side-foot{margin-top:auto;font-size:12px;line-height:1.6;color:var(--muted)}
 
 /* ---- type and common pieces ---- */
@@ -376,6 +378,10 @@ button{font-family:inherit}
 .unmatched{margin-top:34px}
 .unmatched table{background:#fff;border-radius:16px}
 .foot{margin-top:40px;color:var(--muted);font-size:12px;max-width:900px}
+.foot summary{display:inline-block;cursor:pointer;font-weight:600;color:var(--ink-3);padding:6px 0}
+.foot summary:hover{color:var(--ink)}
+.foot details p{margin:6px 0 0}
+.binder3d{touch-action:pan-y pinch-zoom}   /* sideways swipes turn the page (app.js bindSwipe), not the browser */
 .progress{background:#E0E1E4}
 .progress i{background:var(--blue)}
 /* hosted.css (loaded after this file): sign-in and Account / Admin on the same palette; "html" outranks its rules */
@@ -388,7 +394,6 @@ html .vb-panel{max-width:none;margin:0}
 html .vb-box,html .vb-user{background:#fff;border:0;border-radius:16px}
 html .vb-panel .vb-quiet{background:#fff;color:var(--ink);border:1px solid #DCDEE3}
 html .content > main{padding-left:0;padding-right:0}
-@media (max-width:760px){html .side .tabs{order:0;flex:1 1 100%}}
 
 /* ---- narrower screens ---- */
 @media (max-width:1180px){
@@ -404,21 +409,46 @@ html .content > main{padding-left:0;padding-right:0}
   .rtile{flex:none;width:104px;scroll-snap-align:start}
 }
 @media (max-width:760px){
-  .side{position:sticky;top:0;bottom:auto;width:auto;flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px 12px;padding:10px 12px;border-right:0;border-bottom:1px solid #E0E1E4}
+  /* Phones: the logo row scrolls away; the tabs are a bar along the bottom (Home, Binders, Wishlist, Pokédex, More)
+     and Add cards is a round + above it. "html" outranks hosted.css's older phone rules for .tabs. */
+  html .side{position:static;width:auto;flex-direction:row;align-items:center;gap:12px;padding:10px 14px;border-right:0;border-bottom:1px solid #E0E1E4}
   .logo-word{font-size:15px}
-  .add-btn{width:auto;height:38px;padding:0 14px;margin-left:auto;font-size:14px}
-  .side .tabs{flex:1 1 100%;flex-direction:row;overflow-x:auto;scrollbar-width:none;gap:2px}
-  .side .tabs::-webkit-scrollbar{display:none}
-  .side .tabs button{flex:none;height:38px;padding:0 10px;gap:8px;font-size:14px;white-space:nowrap}
+  html .side .tabs{position:fixed;left:0;right:0;bottom:0;z-index:18;order:0;flex:none;flex-direction:row;justify-content:space-around;gap:0;overflow:visible;
+    padding:6px max(4px,env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left));
+    background:rgba(255,255,255,.96);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-top:1px solid #E0E1E4}
+  html .side .tabs button{flex:1 1 0;min-width:0;height:auto;min-height:52px;flex-direction:column;justify-content:center;gap:3px;padding:4px 2px;
+    border-radius:10px;font:550 11px/1.1 var(--font);white-space:nowrap;text-align:center;color:#5A5C5F}
+  html .side .tabs button::before{width:22px;height:22px}
+  html .side .tabs button.on{background:transparent;box-shadow:none;color:var(--blue);font-weight:650}
+  html .side .tabs button.on::before{background:var(--blue)}
+  html .side .tabs button[data-tab]:not([data-tab=home]):not([data-tab=binders]):not([data-tab=wishlist]):not([data-tab=dex]){display:none}
+  html .side .tabs .more{display:flex}
+  html .add-btn{position:fixed;z-index:19;right:max(16px,env(safe-area-inset-right));bottom:calc(76px + env(safe-area-inset-bottom));
+    width:56px;height:56px;margin:0;padding:0;border-radius:50%;box-shadow:0 6px 18px rgba(35,71,232,.35),0 2px 4px rgba(22,24,29,.18)}
+  html .add-btn span{font-size:30px;font-weight:300}
+  html .add-btn .add-lbl{display:none}
+  html[data-view=add] .add-btn{display:none}
+  .more-sheet{display:flex;position:fixed;inset:0;z-index:19;align-items:flex-end;justify-content:flex-end;
+    padding:0 max(10px,env(safe-area-inset-right)) calc(72px + env(safe-area-inset-bottom)) 10px;background:rgba(22,24,29,.35)}
+  .ms-card{display:flex;flex-direction:column;min-width:220px;max-width:100%;padding:6px;background:#fff;border-radius:16px;box-shadow:0 12px 40px rgba(22,24,29,.25)}
+  .ms-card button{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 14px;border:0;border-radius:10px;background:none;
+    font:500 16px var(--font);color:var(--ink);text-align:left;cursor:pointer}
+  .ms-card button::before{content:"";flex:none;width:20px;height:20px;background:#5A5C5F;-webkit-mask:var(--ic) center/contain no-repeat;mask:var(--ic) center/contain no-repeat}
+  .ms-card button.on{background:var(--well);font-weight:650}
+  .ms-card button.on::before{background:var(--ink)}
   .side-foot{display:none}
-  .content{margin-left:0;padding:20px 14px 30px}
+  .content{margin-left:0;padding:20px 14px calc(96px + env(safe-area-inset-bottom))}
   .title{font-size:30px}
   .mega{font-size:34px}
   .mega.name{font-size:38px}
   .hero .spill,.phead .spill,.bh-r .spill{width:100%}
-  .bhead{flex-wrap:wrap}
-  .bh-r{width:100%;justify-content:flex-start}
-  .bh-r .spill{width:100%}
+  /* Binder header: search on one row, Sort and Show missing side by side under it */
+  .bhead{flex-wrap:wrap;gap:12px;margin:0 0 16px}
+  .bh-r{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .bh-r .spill,.bh-r .share-ctl,.bh-r .selpill:last-child{grid-column:1 / -1}   /* Sort is alone when there's no Show missing (All cards) */
+  .bh-r .selpill,.bh-r .darkpill{min-width:0;justify-content:center;padding-left:12px;padding-right:12px}
+  .bh-r .selpill{gap:4px;padding-right:6px}
+  .bh-r .selpill select{min-width:0;max-width:100%;padding:6px 0}
   .binder3d{padding:10px;border-radius:18px}
   .bpage{padding:8px 8px 22px}
   .bgrid{gap:6px}

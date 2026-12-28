@@ -11,7 +11,7 @@
 <div class="shell">
 <aside class="side">
   <a class="logo" href="#home" data-go="home" aria-label="Virtual Binder home"><span class="logo-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="logo-word">Virtual<br>Binder</span></a>
-  <button type="button" class="add-btn" data-go="add"><span aria-hidden="true">+</span> Add cards</button>
+  <button type="button" class="add-btn" data-go="add" aria-label="Add cards"><span aria-hidden="true">+</span><span class="add-lbl"> Add cards</span></button>
   <nav class="tabs" role="tablist" aria-label="View">
     <button data-tab="home" class="on" role="tab">Home</button>
     <button data-tab="binders" role="tab">Binders</button>
@@ -19,6 +19,7 @@
     <button data-tab="dex" role="tab">Pokédex</button>
     <button data-tab="value" role="tab">Value</button>
     <button data-tab="completion" role="tab">Set completion</button>
+    <button type="button" class="more" aria-haspopup="menu" aria-expanded="false">More</button>
   </nav>
   <div class="side-foot" id="sideFoot"></div>
 </aside>
@@ -37,7 +38,7 @@
 
 <section id="unmatched" class="unmatched" hidden></section>
 
-<footer class="foot" id="foot"></footer>
+<footer class="foot" id="foot"><details><summary>About prices and images</summary><p id="footText"></p></details></footer>
 </div>
 </div>
 

@@ -84,6 +84,7 @@ img { max-width: 100%; }
   .zoom-card img { max-height: 56vh; max-width: 82vw; }
   .zoom-info { min-width: 0; width: 100%; max-width: 100%; }
   .bwrap { grid-template-columns: minmax(0, 1fr); }
+  .vb-fill { bottom: calc(80px + env(safe-area-inset-bottom)); }   /* above the bottom tab bar (ui.css) */
   .vb-user { flex-wrap: wrap; }
   .vb-user button { width: 100%; }
 }

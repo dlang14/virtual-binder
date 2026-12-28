@@ -163,7 +163,42 @@
   function bindPager(el, get, set) {
     el.addEventListener("click", function (ev) { var b = ev.target.closest("[data-pg]"); if (b && !b.disabled) set(get() + +b.getAttribute("data-pg") * perSpread()); });
     el.addEventListener("change", function (ev) { if (ev.target.classList.contains("pgr")) set(+ev.target.value * perSpread()); });
+    bindSwipe(el);
   }
+  var turnHint = function () { return window.matchMedia && window.matchMedia("(hover: none)").matches ? "Swipe to turn pages." : "Use ← and → to turn pages."; };
+  // Turns the page the way the pager's ‹ › buttons do; false when there's no page that way.
+  function turnPage(scope, dir) {
+    var b = scope.querySelector(".pager .pgb." + (dir > 0 ? "next" : "prev"));
+    if (!b || b.disabled) return false;
+    b.click(); return true;
+  }
+  // A quick sideways swipe across the binder turns the page. It has to be quick, so a long press that starts dragging
+  // a card (My Binders) never counts, and a drag that does start cancels it.
+  function bindSwipe(el) {
+    var s = null;
+    el.addEventListener("touchstart", function (ev) {
+      var t = ev.touches[0];
+      s = ev.touches.length === 1 && ev.target.closest(".binder3d") ? { x: t.clientX, y: t.clientY, at: Date.now() } : null;
+    }, { passive: true });
+    el.addEventListener("touchmove", function (ev) { if (ev.touches.length > 1) s = null; }, { passive: true });
+    el.addEventListener("touchcancel", function () { s = null; }, { passive: true });
+    el.addEventListener("dragstart", function () { s = null; });
+    el.addEventListener("touchend", function (ev) {
+      if (!s) return;
+      var t = ev.changedTouches[0], dx = t.clientX - s.x, dy = t.clientY - s.y, quick = Date.now() - s.at < 600;
+      s = null;
+      if (quick && Math.abs(dx) >= 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) turnPage(el, dx < 0 ? 1 : -1);
+    }, { passive: true });
+  }
+  // ← and → turn the open binder's pages, unless you're typing, on a chart (it steps through days), or in a popup.
+  document.addEventListener("keydown", function (ev) {
+    if ((ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    var t = ev.target;
+    if (t && (t.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName) || (t.closest && t.closest("svg.lchart")))) return;
+    if (!$("zoom").hidden || document.querySelector(".qa-back, .more-sheet")) return;
+    var view = document.querySelector(".content > main:not([hidden])");
+    if (view && turnPage(view, ev.key === "ArrowRight" ? 1 : -1)) ev.preventDefault();
+  });
   // ---- rendering ----
   // Caption strip under a card: line 1 = name (+variant) and price, line 2 = chips and muted details.
   function capHTML(o) {
@@ -286,7 +321,7 @@
     var hasMiss = vis.length > vOwn;
     $("bBody").innerHTML = (items.length ? spreadHTML(pages.map(function (pg) { return pg.map(function (x) { return x.html; }); }), bstate.at, sum.color, 4) +
       '<p class="caption-line">On ' + (per > 1 ? "these pages" : "this page") + ": " + (hasMiss ? vOwn + " of " + vis.length + " owned" : vOwn + " card" + (vOwn === 1 ? "" : "s")) + " · " + money(vVal) +
-      " · Tap a card to open it" + (hasMiss ? ", tap a gray slot to see what it costs." : ".") + "</p>"
+      " · Tap a card to open it" + (hasMiss ? ", tap a gray slot to see what it costs." : ".") + (pages.length > per ? " " + turnHint() : "") + "</p>"
       : '<p class="empty-msg">' + (D.entries.length ? "Nothing in this binder matches that search." : 'Your collection is empty. <a href="#add" data-go="add">Add your first card</a>.') + "</p>");
   }
   function showBinder(arg) {
@@ -369,7 +404,7 @@
       '<table><thead><tr><th></th><th>Card</th><th>Set</th><th class="r">Qty</th><th class="r">Value</th></tr></thead><tbody>' +
       un.map(function (e) { return '<tr><td class="uimg">' + (e.images && e.images.length ? '<span class="src-pc">' + imgTag(e.images, { lazy: true, alt: e.product }) + "</span>" : "") + "</td><td>" + esc(e.product) + "</td><td>" + esc(e.console.replace(/^Pokemon /, "")) + '</td><td class="r">' + e.qty + '</td><td class="r">' + money(e.valueCents) + "</td></tr>"; }).join("") +
       "</tbody></table>";
-    $("foot").textContent = "Prices are TCGplayer market prices from JustTCG at each card's own condition (from your notes: no note = Near Mint) and printing, per card. " +
+    $("footText").textContent = "Prices are TCGplayer market prices from JustTCG at each card's own condition (from your notes: no note = Near Mint) and printing, per card. " +
       "Where that exact price doesn't exist the card shows a labelled PriceCharting price from your export (the row price ÷ quantity, not condition-adjusted) or no price; nothing is converted or borrowed from another condition. Card images and set lists come from the Pokémon TCG API and TCGdex. " +
       (costRows.length ? "Cost basis is tracked on " + costRows.length + " entries: " + (gain >= 0 ? "+" : "−") + money(Math.abs(gain)) + " against current value." : "");
   }
@@ -465,7 +500,7 @@
       '<button type="button" class="link" data-act="import" title="Load a picks.json file">Import picks</button><input type="file" id="picksFile" accept=".json,application/json" hidden></span></div>' +
       (storageOK ? "" : '<div class="warn">This browser is not saving picks for local files. Use Export picks, then drop the file at data/picks.json and rebuild.</div>') +
       spreadHTML(pages, dexAt, REGION_COLORS[r.key] || "#3A3F47", 4) +
-      '<p class="footnote">+1 means you own other cards of that Pokémon. Open a slot to pick which one shows.</p>';
+      '<p class="footnote">+1 means you own other cards of that Pokémon. Open a slot to pick which one shows. ' + turnHint() + "</p>";
   }
   var openDex = null, dexBuilt = false;
   function refreshDex() {
@@ -606,7 +641,10 @@
     if (!VIEWS[tab]) tab = VIEWS.home ? "home" : "sets";
     curTab = tab; curArg = arg == null || arg === "" ? null : arg;
     var nav = NAV[tab] || tab;
-    document.querySelectorAll(".tabs button").forEach(function (x) { var on = x.getAttribute("data-tab") === nav; x.classList.toggle("on", on); x.setAttribute("aria-selected", on); });
+    document.querySelectorAll(".tabs button[data-tab]").forEach(function (x) { var on = x.getAttribute("data-tab") === nav; x.classList.toggle("on", on); x.setAttribute("aria-selected", on); });
+    // On phones, a tab from the More menu lights up More (Add cards isn't a tab, so it lights nothing).
+    if (moreBtn) moreBtn.classList.toggle("on", !PRIMARY[nav] && !!document.querySelector('.tabs button[data-tab="' + nav + '"]'));
+    document.documentElement.setAttribute("data-view", tab);
     Object.keys(VIEWS).forEach(function (t) { VIEWS[t].forEach(function (id) { if ($(id)) $(id).hidden = t !== tab; }); });
     $("unmatched").hidden = true; $("zoom").hidden = true;
     $("foot").hidden = tab !== "sets" && tab !== "value";
@@ -624,6 +662,39 @@
   document.querySelector(".tabs").addEventListener("click", function (ev) {
     var b = ev.target.closest("button[data-tab]"); if (b) go(b.getAttribute("data-tab"), null);
   });
+
+  // ---- phones: the tabs are a bottom bar with Home, Binders, Wishlist and Pokédex; the rest open from More ----
+  // The menu is built when it opens, from the tab buttons there are then (the hosted site adds Friends, Account, Admin).
+  var PRIMARY = { home: 1, binders: 1, wishlist: 1, dex: 1 };
+  var moreBtn = document.querySelector(".tabs .more"), moreSheet = null;
+  function closeMore(refocus) {
+    if (!moreSheet) return;
+    moreSheet.remove(); moreSheet = null; moreBtn.setAttribute("aria-expanded", "false");
+    if (refocus) moreBtn.focus();
+  }
+  function openMore() {
+    var items = Array.prototype.filter.call(document.querySelectorAll(".tabs button[data-tab]"), function (b) { return !PRIMARY[b.getAttribute("data-tab")]; });
+    moreSheet = document.createElement("div"); moreSheet.className = "more-sheet";
+    moreSheet.innerHTML = '<div class="ms-card" role="menu" aria-label="More">' + items.map(function (b) {
+      var t = b.getAttribute("data-tab");
+      return '<button type="button" role="menuitem" data-tab="' + esc(t) + '"' + (b.classList.contains("on") ? ' class="on" aria-current="page"' : "") + ">" + esc(b.textContent) + "</button>";
+    }).join("") + "</div>";
+    document.body.appendChild(moreSheet); moreBtn.setAttribute("aria-expanded", "true");
+    var first = moreSheet.querySelector("button"); if (first) first.focus();
+    moreSheet.addEventListener("click", function (ev) {
+      var b = ev.target.closest("button[data-tab]");
+      if (b) { closeMore(false); go(b.getAttribute("data-tab"), null); }
+      else if (!ev.target.closest(".ms-card")) closeMore(true);   // the dimmed area around the menu
+    });
+    moreSheet.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") { ev.stopPropagation(); closeMore(true); return; }
+      if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+      var bs = Array.prototype.slice.call(moreSheet.querySelectorAll("button")), i = bs.indexOf(document.activeElement);
+      ev.preventDefault(); bs[(i + (ev.key === "ArrowDown" ? 1 : bs.length - 1)) % bs.length].focus();
+    });
+  }
+  if (moreBtn) moreBtn.addEventListener("click", function () { if (moreSheet) closeMore(true); else openMore(); });
+  window.addEventListener("resize", function () { if (moreSheet && window.innerWidth > 760) closeMore(false); });
   // data-go="tab" or "tab/arg" on any link or button
   document.addEventListener("click", function (ev) {
     var a = ev.target.closest("[data-go]"); if (!a) return;

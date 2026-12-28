@@ -5,7 +5,7 @@ Virtual Binder turns a [PriceCharting](https://www.pricecharting.com/) collectio
 ## Features
 
 - **Home:** your card count, set count and total value, a row of binders to pick up, the cards you added last, and Pokédex progress by region.
-- **Binders:** every set you own cards from is a binder, plus **All cards** (the whole collection), the Pokédex regions and your own binders. A set binder shows two 4×4 pages at a time with a page slider; each pocket shows the card and its price, and **Show missing** fills in the cards you don't own as gray slots (tap one for its TCGdex price). Sort by card number, value or recently added, and search inside the binder.
+- **Binders:** every set you own cards from is a binder, plus **All cards** (the whole collection), the Pokédex regions and your own binders. A set binder shows two 4×4 pages at a time (one on a phone) with a page slider; swipe sideways or use the ← → keys to turn pages. Each pocket shows the card and its price, and **Show missing** fills in the cards you don't own as gray slots (tap one for its TCGdex price). Sort by card number, value or recently added, and search inside the binder.
 - **Card page:** click a card for its market price at your condition, the change since the last snapshot, your copies (condition and quantity), its Pokédex slot and binders, and your other cards of that Pokémon.
 - **Pokédex:** one 4×4 binder per region, picked from a row of region tiles, from Kanto to Paldea (National Dex #1–1025), in dex order.
   - Each species shows your most valuable card of that Pokémon from any set.
@@ -130,7 +130,7 @@ It listens on this computer only, serves just the site's own `.html`, `.js` and 
 
 ## Look
 
-One look: a gray page with a sidebar (Home, Binders, Pokédex, Value, Set completion and **+ Add cards**), white panels, and binders in color. Set binders take their color in set order; Pokédex regions have fixed colors. The earlier Theme menu was removed. Card images are never recolored.
+One look: a gray page with a sidebar (Home, Binders, Wishlist, Pokédex, Value, Set completion and **+ Add cards**), white panels, and binders in color. On a phone the sidebar becomes a bar along the bottom (Home, Binders, Wishlist, Pokédex and **More** for the rest) with a round **+** for Add cards. Set binders take their color in set order; Pokédex regions have fixed colors. The earlier Theme menu was removed. Card images are never recolored.
 
 ## My Binders
 
