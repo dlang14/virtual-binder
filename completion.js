@@ -12,7 +12,12 @@
   var VARIANTS = ["normal", "holofoil", "reverse-holofoil", "1st-edition-holofoil", "1st-edition-normal", "unlimited-holofoil", "unlimited"];
   var byId = {}; SETS.forEach(function (s) { byId[s.id] = s; });
   var FILTERS = [["all", "All"], ["owned", "Owned"], ["missing", "Missing"]];
-  var added = {};  // card id -> copies added this visit, until a reload brings the rebuilt page data
+  var added = {};  // card id -> copies added this visit, until the rebuilt page data arrives (VB.setData)
+  VB.onData(function () {
+    SETS = D.dexSets || []; OWNED = D.ownedDex || {}; PRE = D.completion || {};
+    byId = {}; SETS.forEach(function (s) { byId[s.id] = s; });
+    added = {};   // the new data counts them now
+  });
   var PLUS = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5v11M2.5 8h11" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>';
   var ui = { set: null, filter: "all", q: "", open: false, loading: null, err: null, data: {} };
   try { ui.set = localStorage.getItem(SKEY); ui.filter = localStorage.getItem(SKEY + ".filter") || "all"; } catch (err) {}

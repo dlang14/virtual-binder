@@ -1,12 +1,14 @@
 // Add cards: search TCGdex, pick printing, condition and quantity, save to data/collection.csv through scripts/serve.py.
 // Also gives the card page its save / remove calls. Needs the local server; on a plain file:// page it says so.
-// The server prices and rebuilds the page data after each change; the banner follows that build, then offers a reload.
+// The server prices and rebuilds the page data after each change; the banner follows that build, then loads the new data
+// into the open page (VB.refreshData), so nobody has to reload.
 (function () {
   "use strict";
   var VB = window.VB; if (!VB) return; // no binder-data.js yet
   var $ = VB.$, esc = VB.esc;
   var CONDS = [["NM", "Near Mint"], ["LP", "Lightly Played"], ["MP", "Moderately Played"], ["HP", "Heavily Played"], ["DMG", "Damaged"]];
   var view = $("addView"), up = false, drawn = null, changes = 0, shown = [], build = null, timer = null, dest = "collection", pendingQ = "";
+  var fresh = "", gen = 0, waiters = [];   // fresh: "" until the build ends, then "loading", "done" or "failed"
 
   function api(method, path, body) {
     return fetch(path, { method: method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined })
@@ -17,30 +19,42 @@
       return '<option value="' + c[0] + '"' + (c[0] === sel ? " selected" : "") + ">" + c[0] + " · " + c[1] + "</option>";
     }).join("");
   }
+  // Still building this change? On the hosted site an upload's image fill keeps the build "running" for a while after
+  // the change itself is in; queued says a change build is still waiting behind it.
+  function building(s) { return s.state === "running" && !(s.mode === "images" && !s.queued); }
   function banner() {
     if (!changes) return "";
-    var busy = !build || build.state === "running", done = !busy && build.ok;
+    var busy = !build || building(build), failed = !busy && !build.ok;
     return '<p class="add-note" role="status">' + changes + " change" + (changes > 1 ? "s" : "") + " saved to your collection file. " +
       (busy ? "Pricing them and updating your pages…" :
-        !done ? "Updating your pages failed (" + esc(build.message) + "); " + (window.VB_HOSTED ? "try again in a minute." : "run <code>python3 scripts/build.py</code> to see why.") :
+        failed ? "Updating your pages failed (" + esc(build.message) + "); " + (window.VB_HOSTED ? "try again in a minute." : "run <code>python3 scripts/build.py</code> to see why.") :
+        fresh === "failed" ? 'Your pages were rebuilt but didn\'t load here. <button type="button" class="link" data-reload>Reload to see them</button>' :
+        fresh !== "done" ? "Updating your pages…" :
         "Your pages are up to date." + (build.pending ? " " + build.pending + " card" + (build.pending > 1 ? "s show" : " shows") +
-          " “price pending”: the price service's limit or an outage stopped the lookup, and the next add or rebuild retries it." : "")) +
-      (done ? ' <button type="button" class="link" data-reload>Reload to see it</button>' : "") + "</p>";
+          " “price pending”: the price service's limit or an outage stopped the lookup, and the next add or rebuild retries it." : "")) + "</p>";
   }
   function changed() {  // a change was saved: show the banner and follow the rebuild the server started
-    changes++; build = null; clearTimeout(timer); track();
+    changes++; gen++; build = null; fresh = ""; clearTimeout(timer); track();
   }
   function paint() {  // the banner also shows on Set completion, so it's found by attribute
     Array.prototype.forEach.call(document.querySelectorAll("[data-addbanner]"), function (el) { el.innerHTML = banner(); });
   }
+  function settle(err) { var w = waiters; waiters = []; w.forEach(function (f) { f(err); }); }
   function track() {
+    var g = gen;
     paint();
     api("GET", "/api/build/status").then(function (s) {
+      if (g !== gen) return;   // another change came in; its own track() follows the build now
       build = s;
-      paint();
-      if (s.state === "running") timer = setTimeout(track, 1500);
-    }).catch(function () { timer = setTimeout(track, 3000); });
+      if (building(s)) { paint(); timer = setTimeout(track, 1500); return; }
+      if (!s.ok) { paint(); settle(new Error(s.message || "the page build failed")); return; }
+      fresh = "loading"; paint();
+      return VB.refreshData().then(function () { if (g === gen) { fresh = "done"; settle(); } },
+        function (e) { if (g === gen) { fresh = "failed"; settle(e); } }).then(paint);
+    }).catch(function () { if (g === gen) timer = setTimeout(track, 3000); });
   }
+  // Resolves once the page shows the latest change (rejects if the build or the reload failed); used by the card page.
+  function updated() { return new Promise(function (ok, fail) { waiters.push(function (err) { if (err) fail(err); else ok(); }); }); }
   function destSubl() {
     return dest === "wishlist"
       ? "Search the card database and add cards straight to your Wishlist (assumes NM, no collection rebuild)."
@@ -186,7 +200,7 @@
     pendingQ = prefill ? String(prefill).trim() : "";
     VB.go("add");
   }
-  VB.manage = { up: function () { return up; }, save: patch, remove: remove, quickAdd: quickAdd, openAdd: openAdd, banner: banner, paint: paint };
+  VB.manage = { up: function () { return up; }, save: patch, remove: remove, quickAdd: quickAdd, openAdd: openAdd, banner: banner, paint: paint, updated: updated };
   VB.registerTab("add", "addView", show, "add");
   api("GET", "/api/health").then(function () { up = true; }).catch(function () {}).then(function () {
     if (!view.hidden) show();

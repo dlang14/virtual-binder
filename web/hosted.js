@@ -245,16 +245,16 @@
       }).catch(function () { fillTimer = null; setTimeout(watchFill, 30000); });
     }, fillSeen === null ? 0 : 10000);
   }
-  function newImages() {   // load the rebuilt page data without replacing the running app's copy
-    var keep = window.BINDER_DATA;
-    api("GET", "/api/collection/view").then(function (v) { return v.url && script(v.url); }).then(function () {
-      var fresh = window.BINDER_DATA, found = {};
-      window.BINDER_DATA = keep;
-      if (!fresh || fresh === keep) return;
-      fresh.entries.forEach(function (e) { if (e.images && e.images.length) found[e.key] = e.images; });
-      window.VB.addImages(found);
-    }).catch(function (e) { window.BINDER_DATA = keep; console.warn("new images not loaded:", e.message); });
+  function newImages() {   // the fill rewrote the page data: show it in the open page
+    window.VB.refreshData().catch(function (e) { console.warn("new images not loaded:", e.message); });
   }
+  // How the app (VB.refreshData in app.js) gets rebuilt page data here: the API hands out a short presigned URL for it.
+  window.VB_LOAD_DATA = function () {
+    return api("GET", "/api/collection/view").then(function (v) {
+      if (!v.url) throw new Error("your page data isn't ready yet");
+      return window.VB.loadDataScript(v.url);
+    });
+  };
 
   // ---- My Binders and Pokédex picks: the server copy wins at sign-in; every local save is sent back (debounced) ----
   var SYNCED = {};
@@ -603,16 +603,23 @@
         .then(function () { input.value = ""; });
     });
   }
-  function follow(id, text, n) {   // poll the page build after an upload or refresh, then offer a reload
+  function follow(id, text, n) {   // poll the page build after an upload or refresh, then load the new data into the page
     n = n || 0;
     var el = $(id); if (!el) return;
     el.textContent = text + "…";
     api("GET", "/api/build/status").then(function (s) {
       if (s.state === "running" && (s.mode !== "images" || s.queued) && n < 450) return setTimeout(function () { follow(id, text, n + 1); }, 2000);
-      if (s.images && s.images.state === "running") { fillSeen = null; watchFill(); }
-      el.innerHTML = s.ok ? "Done. " + (s.pending ? esc(s.pending) + " card(s) wait on a price (the price service's daily limit); the next refresh retries them. " : "") +
-        '<button type="button" class="link" data-reload>Reload to see it</button>' : "That didn't work: " + esc(s.message || "the build failed");
-      var b = el.querySelector("[data-reload]"); if (b) b.addEventListener("click", function () { location.reload(); });
+      if (!s.ok) { el.textContent = "That didn't work: " + (s.message || "the build failed"); return; }
+      var pend = s.pending ? " " + s.pending + " card(s) wait on a price (the price service's daily limit); the next refresh retries them." : "";
+      el.textContent = "Done. Updating your pages…";
+      return window.VB.refreshData().then(function () {
+        el.textContent = "Done. Your binder is up to date." + pend;
+      }, function (e) {
+        el.innerHTML = "Done, but your pages didn't update here (" + esc(e.message) + "). " + esc(pend) + '<button type="button" class="link" data-reload>Reload to see it</button>';
+        var b = el.querySelector("[data-reload]"); if (b) b.addEventListener("click", function () { location.reload(); });
+      }).then(function () {
+        if (s.images && s.images.state === "running") { fillSeen = null; watchFill(); }
+      });
     }).catch(function () { setTimeout(function () { follow(id, text, n + 1); }, 4000); });
   }
 

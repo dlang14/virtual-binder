@@ -72,6 +72,7 @@
       }).join("") + "</tbody></table></section>";
   }
   function render() {
+    H = D.history;   // VB.setData can swap in new history
     var v = $("valueView");
     var head = '<div class="phead"><div><h1 class="title">Value</h1><p class="subl">TCGplayer market price at each card\'s condition</p></div>' +
       '<div class="seg range" role="group" aria-label="Range">' + RANGES.map(function (r) { return '<button type="button" data-range="' + r[0] + '" class="' + (range === r[0] ? "on" : "") + '" aria-pressed="' + (range === r[0]) + '">' + r[1] + "</button>"; }).join("") + "</div></div>";

@@ -6,7 +6,7 @@
   var VB = window.VB; if (!VB) return;
   var D = VB.D, $ = VB.$, esc = VB.esc, money = VB.money, H = D.history, DEX = VB.DEX;
   var CONDS = [["NM", "Near Mint"], ["LP", "Lightly Played"], ["MP", "Moderately Played"], ["HP", "Heavily Played"], ["DMG", "Damaged"]];
-  var curKey = null, msg = "";
+  var curKey = null, msg = "", last = null;   // last: the set and name of the card shown, for the page left after removing it
 
   function neighbors(p) {
     var list = VB.pockets.filter(function (x) { return x.set === p.set; }).sort(function (a, b) { return (a.order - b.order) || (b.unitCents - a.unitCents); });
@@ -94,10 +94,18 @@
       }).join("") + "</div></section>";
   }
   function render(key) {
-    if (key) { if (key !== curKey) msg = ""; curKey = key; }
+    if (key) { if (key !== curKey) { msg = ""; last = null; } curKey = key; }
+    H = D.history;   // a live update can bring history where the page had none
     var p = VB.pocketByKey[curKey], v = $("cardView");
-    if (!p) { v.innerHTML = '<nav class="crumb"><a href="#binders" data-go="binders">Binders</a></nav><p class="empty-msg">That card isn\'t in your collection any more.</p>'; return; }
+    if (!p) {
+      var back = last && VB.setsByKey[last.set] ? '<a href="#binder/' + encodeURIComponent(last.set) + '" data-go="binder/' + esc(last.set) + '">Back to ' + esc(last.sname) + "</a>"
+        : last ? '<a href="#binders" data-go="binders">Back to your binders</a>' : "";   // its set binder went with the last card
+      v.innerHTML = '<nav class="crumb"><a href="#binders" data-go="binders">Binders</a></nav><p class="empty-msg">' +
+        (last ? esc(last.name) + " isn't in your collection any more. " : "That card isn't in your collection any more. ") + back + "</p>";
+      return;
+    }
     var s = VB.setsByKey[p.set], sname = s ? s.name : p.set.replace(/^Pokemon /, ""), color = VB.colorFor(p.set), nb = neighbors(p), m = p.match;
+    last = { set: p.set, sname: sname, name: p.name };
     v.innerHTML = '<nav class="crumb"><a href="#binders" data-go="binders">Binders</a><span>/</span><a href="#binder/' + encodeURIComponent(p.set) + '" data-open-set>' + esc(sname) + "</a><span>/</span><b>" + esc(p.name) + "</b></nav>" +
       '<div class="cardpage"><div class="cp-left"><div class="cp-page" style="--bc:' + color + '"><div class="cp-sheet' + VB.pcCls(p.images) + '">' +
       VB.imgTag(p.images, { large: true, alt: p.name, fbHtml: VB.placeholder(p.name, sname, p.number) }) + "</div></div>" +
@@ -124,8 +132,14 @@
     var key = row.getAttribute("data-key"), sel = row.querySelector("select"), qty = row.querySelector("input");
     if (rm && !confirm("Remove this card from your collection?")) return;
     var req = rm ? VB.manage.remove(key) : VB.manage.save(key, { qty: parseInt(qty.value, 10), condition: sel && sel.value ? sel.value : undefined });
-    req.then(function () { msg = (rm ? "Removed." : "Saved.") + ' Your pages are updating; <button type="button" class="link" data-reload>reload</button> in a moment to see it.'; render(); })
-      .catch(function (e) { msg = esc(e.message); render(); });
+    var done = rm ? "Removed." : "Saved.", on = curKey;
+    req.then(function () {
+      msg = done + " Updating your pages…"; render();
+      // The page data comes back with the change in it (VB.refreshData redraws this page); then just say it's done.
+      return VB.manage.updated().then(function () { if (curKey === on) { msg = done; render(); } }, function (e) {
+        if (curKey === on) { msg = done + " Your pages didn't update (" + esc(e.message) + '). <button type="button" class="link" data-reload>Reload</button>'; render(); }
+      });
+    }, function (e) { msg = esc(e.message); render(); });
   });
   v.addEventListener("click", function (ev) { if (ev.target.closest("[data-reload]")) location.reload(); });
   VB.cardRender = function () { render(); };

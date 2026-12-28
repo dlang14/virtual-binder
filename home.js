@@ -51,6 +51,7 @@
       }).join("") + "</div></section>";
   }
   function renderHome() {
+    T = D.totals;   // VB.setData can swap in new totals
     $("homeView").innerHTML = '<p class="hello">Welcome back</p>' +
       '<div class="hero"><h1 class="mega">' + T.cards.toLocaleString("en-US") + " cards, " + D.sets.length + " sets,<br><span>" + money(T.valueCents) + "</span> on the shelf.</h1>" +
       VB.searchPill("homeFind", "Search " + T.cards.toLocaleString("en-US") + " cards…") + "</div>" +

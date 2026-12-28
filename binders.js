@@ -16,15 +16,20 @@
     { id: "fire", name: "Fire types", mode: "type", q: "Fire", layout: 4, needsTypes: true }
   ].filter(function (p) { return !p.needsTypes || D.hasTypes; });
 
-  // ---- cards: one tray card per CSV row ----
-  var setOrder = {}; D.sets.forEach(function (s, i) { setOrder[s.key] = i; });
-  var speciesByName = {}; DEX.forEach(function (k) { speciesByName[k.name.toLowerCase()] = k.dex; });
-  var cards = D.entries.map(function (e, i) {
-    var s = VB.setsByKey[e.console];
-    return { i: i, e: e, set: s ? s.name : e.console.replace(/^Pokemon /, ""),
-      hay: [e.product, e.name, e.variant, e.number, "#" + e.number, s ? s.name : e.console, e.grade, (e.types || []).join(" "), (e.species || []).map(function (d) { return DEX[d - 1].name; }).join(" ")].join(" ").toLowerCase(),
-      order: (setOrder[e.console] != null ? setOrder[e.console] : 999) * 1e4 + VB.numKey(e.number)[1] };
-  });
+  // ---- cards: one tray card per CSV row (indexed again when VB.setData brings rebuilt page data) ----
+  var setOrder, speciesByName, cards;
+  function index() {
+    setOrder = {}; D.sets.forEach(function (s, i) { setOrder[s.key] = i; });
+    speciesByName = {}; DEX.forEach(function (k) { speciesByName[k.name.toLowerCase()] = k.dex; });
+    cards = D.entries.map(function (e, i) {
+      var s = VB.setsByKey[e.console];
+      return { i: i, e: e, set: s ? s.name : e.console.replace(/^Pokemon /, ""),
+        hay: [e.product, e.name, e.variant, e.number, "#" + e.number, s ? s.name : e.console, e.grade, (e.types || []).join(" "), (e.species || []).map(function (d) { return DEX[d - 1].name; }).join(" ")].join(" ").toLowerCase(),
+        order: (setOrder[e.console] != null ? setOrder[e.console] : 999) * 1e4 + VB.numKey(e.number)[1] };
+    });
+  }
+  index();
+  VB.onData(index);
   function entryIndex(k) {
     // Same stable row key as picks; if the row details changed in a new export, fall back to the same
     // PriceCharting product (preferring the same grade).
