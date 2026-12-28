@@ -8,7 +8,7 @@ Then open http://127.0.0.1:8123 (it listens on this computer only). It serves on
 never your CSV or cache. The routes are thin wrappers over manage.CollectionService:
 
     GET    /api/health
-    GET    /api/catalog/search?q=&set=&setId=&number=&sort=newest|oldest&offset=
+    GET    /api/catalog/search?q=&set=&setId=&number=&sort=newest|oldest|price_desc|price_asc&rarity=&offset=
     GET    /api/catalog/card?id=                     one card by TCGdex id, shaped like a search result
     POST   /api/collection/entries            {"cardId", "condition", "qty", "notes", "printing"}
     PATCH  /api/collection/entries/<row key>  {"condition"?, "qty"?}
@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from manage import COLUMNS, CollectionService, CsvCollection, Rebuilder, ServiceError, load_aliases, load_printed_numbers  # noqa: E402
 from pricing import CardCatalog, IdRegistry  # noqa: E402
 from pricing.net import request_json  # noqa: E402
-from freshness import catalog_max_age  # noqa: E402
+from freshness import server_max_age  # noqa: E402
 
 STATIC = re.compile(r"^[A-Za-z0-9_.-]+\.(html|js|css)$")
 TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8"}
@@ -39,8 +39,8 @@ AFTER_CHANGE = ["--price-new-only", "--max-justtcg-requests", "3", "--max-pkmnpr
 
 def cached_fetcher(cache_dir):
     """fetch_json(url, name) for the catalog: files in the build's cache folder (same names, so both share them).
-    TCGdex set lists and cards that may still change are asked again every few days (freshness.py); when that request
-    fails, the cached copy is used."""
+    TCGdex set lists that may still change, and cards (whose market prices search shows), are asked again every few days
+    (freshness.server_max_age); when that request fails, the cached copy is used."""
     def fetch(url, name):
         path = os.path.join(cache_dir, re.sub(r'[<>:"/\\|?*\s]', "_", name))
         cached = None
@@ -51,7 +51,7 @@ def cached_fetcher(cache_dir):
             except (OSError, ValueError):   # damaged: fetch it again
                 cached = None
         if cached is not None:
-            max_age = catalog_max_age(name, cached)
+            max_age = server_max_age(name, cached)
             if max_age is None or time.time() - os.path.getmtime(path) < max_age:
                 return cached
         res = request_json(url, tries=2, timeout=15)
@@ -144,7 +144,7 @@ def make_handler(service, web_root=ROOT, rebuilder=None):
                 return rebuilder.status() if rebuilder else {"state": "idle"}
             if (method, url.path) == ("GET", "/api/catalog/search"):
                 return service.search(q.get("q", ""), q.get("set", ""), q.get("number", ""), offset=max(int(q.get("offset", 0) or 0), 0),
-                                      set_id=q.get("setId", ""), order=q.get("sort", "newest") or "newest")
+                                      set_id=q.get("setId", ""), order=q.get("sort", "newest") or "newest", rarity=q.get("rarity", ""))
             if (method, url.path) == ("GET", "/api/catalog/card"):
                 return service.card(q.get("id", ""))
             if (method, url.path) == ("GET", "/api/catalog/set-images"):

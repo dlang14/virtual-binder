@@ -169,8 +169,53 @@ class Search(Base):
         status, routed = Server.call_route(self.svc, "/api/catalog/search?q=Pricemon&setId=old&sort=oldest")
         self.assertEqual((status, [c["id"] for c in routed["results"]]), (200, ["old-1", "old-2"]))
 
-    def test_a_bad_set_id_or_sort_is_a_clean_error(self):
-        for kw in ({"set_id": "../x"}, {"order": "price"}):
+    def pages_for_sets_and_prices(self):
+        usd = lambda v: {"tcgplayer": {"holofoil": {"marketPrice": v}}}
+        self.fetch.pages.update({
+            "tcgdex_sets_en.json": [{"id": "old"}, {"id": "new"}],
+            "dexsearch____setnew.json": [{"id": "new-10"}, {"id": "new-2"}, {"id": "new-3"}, {"id": "new-4"}],   # no name: the whole set
+            "dexsearch_pricemon___ir.json": [{"id": "new-3"}],
+            "dexcard_en_new-2.json": {**tcg("new-2", "Cheapmon", "2", "New Set"), "pricing": usd(1.5)},
+            "dexcard_en_new-3.json": {**tcg("new-3", "Pricemon", "3", "New Set", rarity="Illustration rare"), "pricing": usd(40)},
+            "dexcard_en_new-4.json": {**tcg("new-4", "Euromon", "4", "New Set"), "pricing": {"cardmarket": {"trend": 10.0}}},   # ~$11
+            "dexcard_en_new-10.json": tcg("new-10", "Nopricemon", "10", "New Set")})
+
+    def test_a_set_alone_lists_all_its_cards_by_number(self):
+        self.pages_for_sets_and_prices()
+        out = self.svc.search("", set_id="new")
+        self.assertEqual((out["total"], [c["id"] for c in out["results"]]), (4, ["new-2", "new-3", "new-4", "new-10"]))
+        self.assertIn("set.id=eq%3Anew", [u for u in self.fetch.urls if "/cards?" in u][-1])
+        self.assertEqual(self.svc.search("P", set_id="new")["total"], 4)   # one letter isn't a name: the set alone
+        with self.assertRaises(ServiceError) as cm:
+            self.svc.search("")   # neither a name nor a set
+        self.assertEqual(cm.exception.status, 400)
+
+    def test_a_rarity_is_filtered_by_tcgdex(self):
+        self.pages_for_sets_and_prices()
+        out = self.svc.search("Pricemon", rarity="ir")
+        self.assertEqual([c["id"] for c in out["results"]], ["new-3"])
+        self.assertIn("rarity=eq%3AIllustration+rare", [u for u in self.fetch.urls if "/cards?" in u][-1])
+        self.fetch.pages["dexsearch_pricemon___base.json"] = [{"id": "new-2"}]
+        self.svc.search("Pricemon", rarity="base")   # a group is one filter: TCGdex ORs the rarities
+        self.assertIn("rarity=eq%3ACommon%7CUncommon%7CRare", [u for u in self.fetch.urls if "/cards?" in u][-1])
+
+    def test_price_sorts_put_cards_without_a_price_last_and_euros_in_dollar_order(self):
+        self.pages_for_sets_and_prices()
+        high = self.svc.search("", set_id="new", order="price_desc")
+        self.assertEqual([c["id"] for c in high["results"]], ["new-3", "new-4", "new-2", "new-10"])
+        low = self.svc.search("", set_id="new", order="price_asc", limit=2)
+        self.assertEqual(([c["id"] for c in low["results"]], low["total"]), (["new-2", "new-4"], 4))
+        self.assertEqual(self.svc.search("", set_id="new", order="price_asc", offset=2)["results"][-1]["id"], "new-10")
+
+    def test_a_price_sort_over_too_many_cards_asks_to_narrow_it(self):
+        self.pages_for_sets_and_prices()
+        with mock.patch("pricing.catalog.PRICE_SORT_MAX", 3), self.assertRaises(ServiceError) as cm:
+            self.svc.search("", set_id="new", order="price_desc")
+        self.assertEqual(cm.exception.status, 400)
+        self.assertIn("pick a set or a rarity", str(cm.exception))
+
+    def test_a_bad_set_id_rarity_or_sort_is_a_clean_error(self):
+        for kw in ({"set_id": "../x"}, {"order": "price"}, {"rarity": "legendary"}):
             with self.assertRaises(ServiceError) as cm:
                 self.svc.search("Testmon", **kw)
             self.assertEqual(cm.exception.status, 400)

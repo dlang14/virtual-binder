@@ -14,7 +14,7 @@ from datetime import date
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 import serve  # noqa: E402
-from freshness import REFRESH, SEARCH_TTL, SETS_TTL, catalog_max_age, may_change  # noqa: E402
+from freshness import REFRESH, SEARCH_TTL, SETS_TTL, catalog_max_age, may_change, server_max_age  # noqa: E402
 from pricing.net import HttpResult  # noqa: E402
 
 TODAY = date(2026, 12, 10)
@@ -41,6 +41,12 @@ class MayChange(unittest.TestCase):
         self.assertEqual(catalog_max_age("dexsearch_testmon__.json", []), SEARCH_TTL)
         self.assertEqual(catalog_max_age("tcgdex_sets_en.json", []), SETS_TTL)   # Add cards sorts by it
         self.assertEqual(catalog_max_age("tcgdex_serie_en_tcgp.json", {}), SETS_TTL)
+
+    def test_the_server_asks_for_a_complete_card_again_for_its_price(self):
+        complete = {**PICTURED, "variants_detailed": [{"type": "holo", "thirdParty": {"tcgplayer": 7}}]}
+        self.assertIsNone(catalog_max_age("dexcard_en_x-1.json", complete))     # the build keeps it: ids don't change
+        self.assertEqual(server_max_age("dexcard_en_x-1.json", complete), REFRESH)   # search shows and sorts by its price
+        self.assertEqual(server_max_age("dexsearch_testmon__.json", []), SEARCH_TTL)
         self.assertEqual(catalog_max_age("dex_en_mep.json", {"cards": [{"id": "mep-1"}]}), REFRESH)
         self.assertEqual(catalog_max_age("dexcard_en_mep-1.json", {"id": "mep-1"}), REFRESH)
         self.assertIsNone(catalog_max_age("dex_en_base1.json", {"releaseDate": "1999-01-09", "cards": [PICTURED]}))

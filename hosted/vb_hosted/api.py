@@ -6,7 +6,7 @@
     GET    /api/collection/view                      {"url"}: a short presigned link to this user's binder-data.js
     POST   /api/collection/upload  {"filename", "csv"}   replace the collection with a PriceCharting export (USER: counts as a refresh)
     POST   /api/refresh                              re-price the collection (ADMIN only; everyone gets the nightly refresh)
-    GET    /api/catalog/search?q=&set=&setId=&number=&sort=newest|oldest&offset=
+    GET    /api/catalog/search?q=&set=&setId=&number=&sort=newest|oldest|price_desc|price_asc&rarity=&offset=
     GET    /api/catalog/card?id=                     one card by TCGdex id, shaped like a search result
     GET    /api/catalog/set-images?set=              images for a set's cards that TCGdex has none for
     POST   /api/collection/entries {"cardId", "condition", "qty", "notes", "printing"}
@@ -111,7 +111,7 @@ class App:
                 raise HttpError(400, "offset must be a number") from None
             return self._service(os.path.join(tempfile.gettempdir(), "vb-none.csv"), os.devnull).search(
                 q.get("q", ""), q.get("set", ""), q.get("number", ""), offset=offset,
-                set_id=q.get("setId", ""), order=q.get("sort", "newest") or "newest")
+                set_id=q.get("setId", ""), order=q.get("sort", "newest") or "newest", rarity=q.get("rarity", ""))
         if (m, path) == ("GET", "/api/catalog/card"):
             return self._service(os.path.join(tempfile.gettempdir(), "vb-none.csv"), os.devnull).card(req.query.get("id", ""))
         if (m, path) == ("GET", "/api/catalog/set-images"):

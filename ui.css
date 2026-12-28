@@ -599,7 +599,12 @@ html .content > main{padding-left:0;padding-right:0}
   .ac-setwrap{flex:1 1 0;min-width:0}
   .ac-pill{width:100%;max-width:none;padding:0 14px}
   .ac-pill span:first-child{display:none}   /* "Set": the button says the set itself */
-  .ac-num{width:96px;padding:0 12px}
+  .ac-num{width:100px;padding:0 10px}
+  .ac-tools{gap:8px}
+  .ac-sort{flex:1 1 0;min-width:0;padding:0 6px 0 12px}   /* Sort on its own row, Rarity beside Hide; the menus name themselves */
+  .ac-sort:first-child{flex-basis:100%}
+  .ac-sort span{display:none}
+  .ac-sort select{flex:1;min-width:0;width:100%;text-overflow:ellipsis}
   .ac-go{padding:0 18px}
   .ac-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   .ac-pop{position:fixed;left:12px;right:12px;top:auto;bottom:calc(80px + env(safe-area-inset-bottom));width:auto;max-height:65vh}

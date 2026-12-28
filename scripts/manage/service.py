@@ -17,7 +17,7 @@ from typing import Callable, Dict, Optional
 from pricing import (CardCatalog, CardRef, CatalogCard, CatalogUnavailable, Condition, IdRegistry, PrintingOption, parse_condition,
                      strip_wear_words)
 from pricing.domain import alnum
-from pricing.catalog import SORTS, set_score
+from pricing.catalog import RARITY_GROUPS, SORTS, CatalogTooBroad, set_score
 
 from .originals import CLASSIC_PTCG, OriginalImages, PtcgCdn, tcgplayer_image
 from .store import CsvCollection, Row
@@ -99,21 +99,27 @@ class CollectionService:
 
     # ---------------------------------------------------------- search
     def search(self, name: str, set_name: str = "", number: str = "", limit: int = 12, offset: int = 0,
-               set_id: str = "", order: str = "newest") -> dict:
-        """A page of cards whose name contains `name`, newest sets first (order "oldest" turns that round), each with its
-        TCGdex market price. `set_name` is a typed set name; `set_id` an exact TCGdex set id from a set picker."""
-        if len((name or "").strip()) < 2:
-            raise ServiceError(400, "type at least two letters of a card name")
-        set_id = (set_id or "").strip()
+               set_id: str = "", order: str = "newest", rarity: str = "") -> dict:
+        """A page of cards whose name contains `name`, or with no name every card of the set `set_id`, each with its TCGdex
+        market price. Newest sets first; `order` "oldest", "price_desc" or "price_asc" turns that round or sorts by price.
+        `set_name` is a typed set name; `set_id` an exact TCGdex set id from a set picker; `rarity` a RARITY_GROUPS key."""
+        name, set_id, rarity = (name or "").strip(), (set_id or "").strip(), (rarity or "").strip()
         if set_id and not SET_ID.match(set_id):
             raise ServiceError(400, "not a set id")
+        if len(name) < 2 and not set_id:
+            raise ServiceError(400, "type at least two letters of a card name, or pick a set to see all its cards")
         if order not in SORTS:
-            raise ServiceError(400, "sort is " + " or ".join(SORTS))
+            raise ServiceError(400, "sort is " + ", ".join(SORTS))
+        if rarity and rarity not in RARITY_GROUPS:
+            raise ServiceError(400, "rarity is one of " + ", ".join(RARITY_GROUPS))
         try:
-            cards, total = self.catalog.browse(name.strip(), self.aliases.tcgdex_name(set_name.strip()) or None, number.strip() or None,
-                                               limit, offset, set_id=set_id or None, order=order)
+            cards, total = self.catalog.browse(name if len(name) >= 2 else "", self.aliases.tcgdex_name(set_name.strip()) or None,
+                                               number.strip() or None, limit, offset, set_id=set_id or None, order=order,
+                                               rarity=rarity or None)
         except CatalogUnavailable as e:
             raise ServiceError(502, f"{e}; try again in a moment") from None
+        except CatalogTooBroad as e:
+            raise ServiceError(400, f"{e}: pick a set or a rarity, or type more of the name") from None
         with ThreadPoolExecutor(max_workers=6) as pool:   # each card without a picture may ask the CDN
             return {"total": total, "results": list(pool.map(self._with_fallback_image, cards))}
 
