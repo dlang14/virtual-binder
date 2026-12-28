@@ -1,5 +1,5 @@
 // Hosted site: sign in with Cognito (email + password, first-login password change), then load this user's page data
-// and the app scripts. Adds an Account tab (upload a PriceCharting CSV, refresh prices, sign out) and, for admins, an
+// and the app scripts. Adds Trades (trades.js), Friends and Account tabs (upload a PriceCharting CSV, refresh prices, sign out) and, for admins, an
 // Admin tab (revoke or restore a user's access). Same-origin /api/ requests get the access token, so add.js works as is.
 // Tokens: access and ID tokens in memory only; the refresh token in localStorage so a sign-in survives a reload.
 (function () {
@@ -205,18 +205,19 @@
   var appStarted = false;
   function loadApp() {
     appStarted = true;
+    var opened = location.hash;   // app.js routes as soon as it loads, before the later scripts register their tabs
     var tabs = document.querySelector(".tabs");
-    tabs.insertAdjacentHTML("beforeend", '<button data-tab="friends" role="tab">Friends</button><button data-tab="account" role="tab">Account</button>' + (me.isAdmin ? '<button data-tab="admin" role="tab">Admin</button>' : ""));
+    tabs.insertAdjacentHTML("beforeend", '<button data-tab="trades" role="tab">Trades</button><button data-tab="friends" role="tab">Friends</button><button data-tab="account" role="tab">Account</button>' + (me.isAdmin ? '<button data-tab="admin" role="tab">Admin</button>' : ""));
     var foot = $("foot");
-    foot.insertAdjacentHTML("beforebegin", '<main id="friendsView" hidden></main><main id="accountView" hidden></main>' + (me.isAdmin ? '<main id="adminView" hidden></main>' : ""));
+    foot.insertAdjacentHTML("beforebegin", '<main id="tradesView" hidden></main><main id="friendsView" hidden></main><main id="accountView" hidden></main>' + (me.isAdmin ? '<main id="adminView" hidden></main>' : ""));
     return C.scripts.reduce(function (p, s) { return p.then(function () { return script(s); }); }, Promise.resolve()).then(function () {
       if (!window.VB) throw new Error("the page data didn't load");
       window.VB.registerTab("friends", "friendsView", friends, "friends");
       window.VB.registerTab("account", "accountView", account, "account");
       if (me.isAdmin) window.VB.registerTab("admin", "adminView", admin, "admin");
-      var h = location.hash.slice(1), cut = h.indexOf("/"), head = cut < 0 ? h : h.slice(0, cut), arg = null;
-      if (cut >= 0) { try { arg = decodeURIComponent(h.slice(cut + 1)); } catch (err) { arg = h.slice(cut + 1); } }
-      if (head === "friends" || head === "account" || (head === "admin" && me.isAdmin)) window.VB.showTab(head, arg);
+      // Every tab is registered now (trades.js registers Trades): open the address the page was opened with.
+      try { history.replaceState(null, "", opened || location.pathname); } catch (err) {}
+      window.dispatchEvent(new PopStateEvent("popstate"));
       var g = $("vbAuth"); if (g) g.remove();
       document.documentElement.classList.remove("vb-locked");
       watchFill();
@@ -351,7 +352,7 @@
       var groups = [], byOwner = {};
       others.forEach(function (b) {
         var g = byOwner[b.ownerId];
-        if (!g) { g = byOwner[b.ownerId] = { ownerName: b.ownerName, ownerEmail: b.ownerEmail, binders: [] }; groups.push(g); }
+        if (!g) { g = byOwner[b.ownerId] = { ownerId: b.ownerId, ownerName: b.ownerName, ownerEmail: b.ownerEmail, binders: [] }; groups.push(g); }
         g.binders.push(b);
       });
       var n = function (k, w) { return k + " " + w + (k === 1 ? "" : "s"); };
@@ -362,7 +363,8 @@
         '<div class="sec-h"><h2>Friends\u2019 shared binders</h2>' + (others.length ? '<span class="muted">' + n(others.length, "shared binder") + " from " + n(groups.length, "friend") + "</span>" : "") + "</div>" +
         (others.length ? groups.map(function (g) {
           var meta = (g.ownerEmail && g.ownerEmail !== g.ownerName ? g.ownerEmail + " · " : "") + n(g.binders.length, "shared binder");
-          return '<div class="sec-h sub"><h3>' + esc(g.ownerName) + '</h3><span class="muted">' + esc(meta) + "</span></div>" + friendCovers(g.binders);
+          return '<div class="sec-h sub"><h3>' + esc(g.ownerName) + '</h3><span class="muted">' + esc(meta) +
+            ' \u00b7 <button type="button" class="link" data-go="trades/new:' + esc(g.ownerId) + '">Trade with ' + esc(g.ownerName) + "</button></span></div>" + friendCovers(g.binders);
         }).join("") : '<p class="muted">No friends have shared any binders yet. When one does, it appears here and stays up to date.</p>');
     }).catch(function (e) {
       if (seq !== friendState.req) return;
@@ -534,7 +536,8 @@
       b.cardCount + " card" + (b.cardCount === 1 ? "" : "s") + (showPrices ? " · " + VB.money(b.valueCents) : "") + " · " + b.pages.length + " page" + (b.pages.length === 1 ? "" : "s") +
       (b.placeholderCount ? " · " + b.placeholderCount + " placeholder" + (b.placeholderCount === 1 ? "" : "s") : "") +
       (b.goneCount ? " · " + b.goneCount + " no longer owned" : "") + "</p></div></div>" +
-      '<div class="bh-r"><button type="button" class="btn" data-go="friends">All shared binders</button></div></div>' +
+      '<div class="bh-r">' + (data.mine ? "" : '<button type="button" class="btn primary" data-go="trades/new:' + esc(data.ownerId) + '">Trade with ' + esc(data.ownerName) + "</button>") +
+      '<button type="button" class="btn" data-go="friends">All shared binders</button></div></div>' +
       '<section class="bpages vb-friend-pages">' + VB.spreadHTML(pages, friendState.at, color, n) +
       '<p class="caption-line">Read-only view of ' + (data.mine ? "your" : esc(data.ownerName) + "\u2019s") + " binder. Click any card for details.</p></section>";
   }

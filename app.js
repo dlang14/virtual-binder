@@ -677,7 +677,9 @@
     moreSheet = document.createElement("div"); moreSheet.className = "more-sheet";
     moreSheet.innerHTML = '<div class="ms-card" role="menu" aria-label="More">' + items.map(function (b) {
       var t = b.getAttribute("data-tab");
-      return '<button type="button" role="menuitem" data-tab="' + esc(t) + '"' + (b.classList.contains("on") ? ' class="on" aria-current="page"' : "") + ">" + esc(b.textContent) + "</button>";
+      var badge = b.getAttribute("data-badge");   // a count the hosted site's Trades tab sets
+      return '<button type="button" role="menuitem" data-tab="' + esc(t) + '"' + (b.classList.contains("on") ? ' class="on" aria-current="page"' : "") +
+        (badge ? ' data-badge="' + esc(badge) + '" aria-label="' + esc(b.getAttribute("aria-label") || b.textContent) + '"' : "") + ">" + esc(b.textContent) + "</button>";
     }).join("") + "</div>";
     document.body.appendChild(moreSheet); moreBtn.setAttribute("aria-expanded", "true");
     var first = moreSheet.querySelector("button"); if (first) first.focus();
@@ -717,7 +719,7 @@
   // setData() copies it into D in place (the feature scripts hold D, D.totals, D.history, VB.pockets, ... by reference),
   // derives everything again, lets the feature scripts redo their own lookups (onData), and redraws the open tab.
   var dataHooks = [];
-  var QUIET = { add: 1, wishlist: 1, friends: 1, account: 1, admin: 1 };   // tabs that don't show the collection, or would lose what you typed
+  var QUIET = { add: 1, wishlist: 1, friends: 1, account: 1, admin: 1, trades: 1 };   // tabs that don't show the collection, or would lose what you typed
   var isPlain = function (x) { return !!x && typeof x === "object" && !Array.isArray(x); };
   function fill(dst, src) {   // replace dst's contents with src's, keeping dst itself
     if (Array.isArray(dst)) { dst.length = 0; Array.prototype.push.apply(dst, src || []); return; }

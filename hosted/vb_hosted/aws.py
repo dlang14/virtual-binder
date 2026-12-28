@@ -8,6 +8,7 @@ from typing import List, Optional
 
 import boto3
 import botocore
+from boto3.dynamodb.conditions import Key
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
@@ -143,6 +144,42 @@ class DynamoTable:
 
     def put_picks(self, sub: str, text: str, now: int) -> None:
         self.t.put_item(Item={**self._key(sub, "PICKS"), "data": text, "updatedAt": now})
+
+    # ---- trades: one copy under each person, written together (trades.py) ----
+    def trade_list(self, sub: str) -> List[tuple]:
+        out, kw = [], {"KeyConditionExpression": Key("PK").eq(f"USER#{sub}") & Key("SK").begins_with("TRADE#"), "ConsistentRead": True}
+        while True:
+            page = self.t.query(**kw)
+            out += [(json.loads(str(it["data"])), int(it["version"])) for it in page.get("Items", [])]
+            if "LastEvaluatedKey" not in page:
+                return out
+            kw["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+    def trade_get(self, sub: str, trade_id: str) -> Optional[tuple]:
+        it = self._get(sub, f"TRADE#{trade_id}")
+        return (json.loads(str(it["data"])), int(it["version"])) if it else None
+
+    def trade_save(self, subs: tuple, trade_id: str, data: dict, version: int, expect: Optional[int]) -> None:
+        """Both copies in one transaction, each conditional on the version read (or on not existing yet)."""
+        text = json.dumps(data, separators=(",", ":"))
+        items = []
+        for sub in subs:
+            put = {"TableName": self.t.name,
+                   "Item": {"PK": {"S": f"USER#{sub}"}, "SK": {"S": f"TRADE#{trade_id}"}, "data": {"S": text},
+                            "version": {"N": str(version)}, "status": {"S": str(data.get("status", ""))},
+                            "updatedAt": {"N": str(int(data.get("updatedAt") or 0))}}}
+            if expect is None:
+                put["ConditionExpression"] = "attribute_not_exists(PK)"
+            else:
+                put.update(ConditionExpression="#v = :v", ExpressionAttributeNames={"#v": "version"},
+                           ExpressionAttributeValues={":v": {"N": str(expect)}})
+            items.append({"Put": put})
+        try:
+            self.t.meta.client.transact_write_items(TransactItems=items)
+        except ClientError as e:
+            if _code(e) in ("TransactionCanceledException", "ConditionalCheckFailedException"):
+                raise Conflict(trade_id) from None
+            raise
 
 
 

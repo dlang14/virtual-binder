@@ -5,6 +5,7 @@ The AWS versions (DynamoDB, S3, Cognito, Lambda, Secrets Manager) are in aws.py 
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
@@ -59,6 +60,7 @@ class MemoryTable:
         self.binders: Dict[str, str] = {}
         self.picks: Dict[str, str] = {}
         self.fills: Dict[str, dict] = {}
+        self.trades: Dict[tuple, tuple] = {}   # (sub, trade id) -> (JSON text, version): one copy per person
         self._lock = threading.Lock()
 
     def profile_disabled(self, sub: str) -> bool:
@@ -137,6 +139,24 @@ class MemoryTable:
 
     def put_picks(self, sub: str, text: str, now: int) -> None:
         self.picks[sub] = text
+
+    def trade_list(self, sub: str) -> List[tuple]:
+        return [(json.loads(text), v) for (s, _), (text, v) in sorted(self.trades.items()) if s == sub]
+
+    def trade_get(self, sub: str, trade_id: str) -> Optional[tuple]:
+        got = self.trades.get((sub, trade_id))
+        return (json.loads(got[0]), got[1]) if got else None
+
+    def trade_save(self, subs: tuple, trade_id: str, data: dict, version: int, expect: Optional[int]) -> None:
+        """Both people's copies at once, only if each is still at `expect` (None: neither exists yet)."""
+        with self._lock:
+            for sub in subs:
+                cur = self.trades.get((sub, trade_id))
+                if (expect is None and cur) or (expect is not None and (not cur or cur[1] != expect)):
+                    raise Conflict(trade_id)
+            text = json.dumps(data, separators=(",", ":"))
+            for sub in subs:
+                self.trades[(sub, trade_id)] = (text, version)
 
 
 class MemoryDirectory:

@@ -44,10 +44,11 @@ if (!html.includes("hosted.js") || !html.includes("hosted.css") || !html.include
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 for (const f of ["styles.css", "ui.css", ...scripts]) copyFileSync(join(root, f), join(out, f));
-for (const f of ["hosted.js", "hosted.css"]) copyFileSync(join(web, f), join(out, f));
+for (const f of ["hosted.js", "hosted.css", "trades.js"]) copyFileSync(join(web, f), join(out, f));
 // Assets are served immutable under stable names, so every reference carries a content hash.
 const v = (f) => `${f}?v=${createHash("sha256").update(readFileSync(join(out, f))).digest("hex").slice(0, 10)}`;
-const config = { region, clientId, cognitoEndpoint: cognito, scripts: scripts.map(v) };
+// trades.js (hosted only) loads after the app scripts; hosted.js has already added its tab and view.
+const config = { region, clientId, cognitoEndpoint: cognito, scripts: [...scripts, "trades.js"].map(v) };
 writeFileSync(join(out, "config.js"), `window.VB_CONFIG = ${JSON.stringify(config)};\n`);
 html = html.replace(/(href|src)="([\w.-]+\.(?:css|js))"/g, (m, a, f) => `${a}="${v(f)}"`);
 if (/(href|src)="[\w.-]+\.(css|js)"/.test(html)) throw new Error("an asset in index.html has no version");

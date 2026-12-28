@@ -16,6 +16,13 @@
     GET    /api/friends/binders                      Read-only list of your own and other users' shared binders
     GET    /api/friends/binders/<owner>/<id>         Read-only live view of one shared binder (yours or another user's)
     GET    /api/picks    /  PUT /api/picks {"picks"}     Pokédex picks ({dex number: entry key}), saved per user
+    GET    /api/trades                               your trades (open ones, then the last 50 finished), and how many need you
+    GET    /api/trades/count                         {"needsYou", "updatedAt"}: the red count on the Trades tab
+    GET    /api/trades/people                        everyone you can trade with
+    GET    /api/trades/binders/<owner>/<id>          a friend's shared binder for the trade builder, always with prices
+    POST   /api/trades {"to", "give": [{key, count}], "get": [...], "note"?, "counterOf"?}   offer a trade, or send one back changed
+    GET    /api/trades/<id>
+    POST   /api/trades/<id>/accept|decline|cancel|handed-over   (the second "handed-over" moves the cards; see trades.py)
     GET    /api/admin/users                          ADMIN only; each user's usage today vs. limits (UTC day)
     GET    /api/admin/justtcg                        ADMIN only; JustTCG quota (last reported) for the primary and backup keys, requests per user
     POST   /api/admin/justtcg/check                  ADMIN only; one light JustTCG call per key for a fresh quota (once a minute per key)
@@ -38,6 +45,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, Optional
 
 from . import SCRIPTS, auth, csvupload, friends, keys
+from .trades import Trades
 from .builds import Builds
 from .limits import DailyLimits
 from .rest import HttpError, Request, error, respond
@@ -53,6 +61,8 @@ from pricing.net import request_json  # noqa: E402
 ENTRIES = "/api/collection/entries/"
 ADMIN_USER = re.compile(r"^/api/admin/users/([A-Za-z0-9@._+-]{1,128})/(disable|enable)$")
 FRIEND_BINDER = re.compile(r"^/api/friends/binders/([^/]+)/([^/]+)$")
+TRADE = re.compile(r"^/api/trades/([a-f0-9]{16})(?:/(accept|decline|cancel|handed-over))?$")
+TRADE_BINDER = re.compile(r"^/api/trades/binders/([^/]+)/([^/]+)$")
 JSON_LIMIT = 64_000
 BINDERS_LIMIT = 350_000
 PICKS_LIMIT = 120_000
@@ -70,6 +80,7 @@ class App:
         self.usage = Usage(objects, clock)
         self.builds = Builds(table, invoker, clock)
         self.limits = DailyLimits(table, {"refresh": settings.refresh_daily_limit, "change": settings.change_daily_limit}, clock)
+        self.trades = Trades(table, objects, directory, self.builds, self.limits, clock)
         self.catalog_cache = catalog_cache or os.path.join(tempfile.gettempdir(), "vb-catalog")
 
     # ---- entry point ----
@@ -143,6 +154,8 @@ class App:
                 bid = urllib.parse.unquote(fhit.group(2))
                 return friends.get_shared_binder(p, oid, bid, self.table, self.objects, self.directory)
             raise HttpError(404, "no such route")
+        if path == "/api/trades" or path.startswith("/api/trades/"):
+            return self.trade_route(p, req)
         if (m, path) == ("GET", "/api/picks"):
             text = self.table.get_picks(p.sub)
             return {"picks": json.loads(text) if text else None}
@@ -162,6 +175,27 @@ class App:
         if hit and m == "POST":
             auth.require_admin(p)
             return self.set_access(p, hit.group(1), hit.group(2) == "enable")
+        raise HttpError(404, "no such route")
+
+    def trade_route(self, p: auth.Principal, req: Request) -> Any:
+        m, path = req.method, req.path
+        if (m, path) == ("GET", "/api/trades"):
+            return self.trades.list(p)
+        if (m, path) == ("GET", "/api/trades/count"):
+            return self.trades.count(p)
+        if (m, path) == ("GET", "/api/trades/people"):
+            return self.trades.people(p)
+        if (m, path) == ("POST", "/api/trades"):
+            return self.trades.offer(p, req.json(JSON_LIMIT))
+        hit = TRADE_BINDER.match(path)
+        if hit and m == "GET":
+            return self.trades.binder(p, urllib.parse.unquote(hit.group(1)), urllib.parse.unquote(hit.group(2)))
+        hit = TRADE.match(path)
+        if hit and m == "GET" and not hit.group(2):
+            return self.trades.get(p, hit.group(1))
+        if hit and m == "POST" and hit.group(2):
+            req.json(JSON_LIMIT)   # JSON only, like every other write
+            return self.trades.act(p, hit.group(1), hit.group(2))
         raise HttpError(404, "no such route")
 
     # ---- account ----
