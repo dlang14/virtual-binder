@@ -541,6 +541,10 @@
   function openFriendZoom(c, data) {
     var VB = window.VB, art = c.species && c.species[0] && VB.DEX[c.species[0] - 1] ? VB.DEX[c.species[0] - 1].art : null;
     var showPrices = !!(data.binder && data.binder.sharePrices && c.unitCents != null);
+    // Shared prices carry the condition and printing but not the source (friends.py PRICE_FIELDS), so the line is built
+    // here: "$79.65 · Near Mint · Holofoil".
+    var pr = c.price || {}, priceLine = VB.money(c.unitCents) + (pr.cond ? " · " + esc(VB.WEAR[pr.cond] || pr.cond) : "") +
+      (pr.printing ? " · " + esc(pr.printing) : "") + (pr.state === "kept" ? " · last listed" : "");
     VB.setZoomImg(c.images, art);
     var chips = [VB.gradeChip(c), showPrices ? VB.priceChips([c]) : ""].filter(Boolean).join("");
     var W = VB.wishlist, img0 = c.images && c.images[0] ? (c.images[0].thumb || c.images[0].img) : "";
@@ -550,7 +554,7 @@
     $("zoomInfo").innerHTML = "<h3>" + esc(c.name) + (c.variant ? ' <span class="var">· ' + esc(c.variant) + "</span>" : "") + "</h3>" +
       "<div>" + esc(c.setName) + (c.number ? " · #" + esc(c.number) : "") + (c.rarity ? " · " + esc(c.rarity) : "") + "</div>" +
       (chips ? '<div class="zchips">' + chips + "</div>" : "") +
-      "<dl>" + (showPrices ? "<dt>Price</dt><dd>" + (c.price ? VB.priceDetail([c]) : VB.money(c.unitCents)) + "</dd>" : "") +
+      "<dl>" + (showPrices ? "<dt>Price</dt><dd>" + priceLine + "</dd>" : "") +
       "<dt>Copies</dt><dd>" + esc(c.qty) + (showPrices && c.qty > 1 && c.valueCents != null ? " (" + VB.money(c.valueCents) + " total)" : "") + "</dd>" +
       "<dt>Owner</dt><dd>" + (data.mine ? "You" : esc(data.ownerName)) + " (read-only)</dd></dl>" +
       '<div class="zact">' + (W && friendZoomWish

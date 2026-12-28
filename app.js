@@ -563,7 +563,7 @@
           "</td><td>" + esc(c.console.replace(/^Pokemon /, "")) + '</td><td class="r">' + money(c.unitCents) + '</td><td class="r">' +
           (cur ? '<span class="inb">In binder</span>' : '<button class="btn sm" data-use="' + i + '">Use this card</button>') + "</td></tr>";
       }).join("") + "</tbody></table>" +
-      '<div class="hint">Picks save in this browser automatically. Click outside to close.</div></div>';
+      '<div class="hint">Picks save automatically.</div></div>';
     $("zoom").hidden = false;
   }
   $("zoomInfo").addEventListener("click", function (ev) {
