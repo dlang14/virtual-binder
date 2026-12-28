@@ -1,4 +1,4 @@
-// Add cards: search TCGdex (newest sets first, or one set from the set picker), pick a card from the result grid, choose its
+// Add cards: search TCGdex by name or list a whole set (newest sets first or by price, optionally one rarity), pick a card from the result grid, choose its
 // printing, condition and quantity in the Add panel (a bottom sheet on phones), and save it to data/collection.csv through
 // scripts/serve.py (or the hosted API). Also gives the card page its save / remove calls and Set completion its quick-add
 // dialog (the same panel). Needs the local server; on a plain file:// page it says so.
@@ -13,7 +13,14 @@
   var POCKET = /tcg pocket/i;   // digital-only cards: left out of search and of the set picker
   var view = $("addView"), up = false, drawn = null, changes = 0, build = null, timer = null, dest = "collection", pendingQ = "";
   var fresh = "", gen = 0, waiters = [];   // fresh: "" until the build ends, then "loading", "done" or "failed"
-  var q = { name: "", setId: "", setName: "", number: "", sort: "newest" };   // the search on screen
+  var q = { name: "", setId: "", setName: "", number: "", sort: "newest", rarity: "" };   // the search on screen
+  var SORTS = [["newest", "Newest set first"], ["oldest", "Oldest set first"], ["price_desc", "Price: high to low"], ["price_asc", "Price: low to high"]];
+  // Rarity filters: the same keys as RARITY_GROUPS in scripts/pricing/catalog.py, which turns each into TCGdex's rarities.
+  var RARITIES = [["", "Any rarity"], ["base", "Common, Uncommon & Rare"], ["holo", "Holo Rare (and V, VMAX, VSTAR)"], ["double", "Double Rare (ex)"],
+    ["ir", "Illustration Rare"], ["ultra", "Ultra Rare & Full Art"], ["sir", "Special Illustration Rare"], ["hyper", "Hyper & Secret Rare"],
+    ["shiny", "Shiny, Radiant & Amazing"], ["ace", "ACE SPEC"], ["promo", "Promo"]];
+  var labelOf = function (list, k) { return (list.filter(function (x) { return x[0] === k; })[0] || ["", ""])[1]; };
+  var optionsHTML = function (list) { return list.map(function (o) { return '<option value="' + o[0] + '">' + esc(o[1]) + "</option>"; }).join(""); };
   var shown = [], total = 0, searching = false, seq = 0, err = "", slow = false, slowTimer = null, hideOwned = false, fx = null;
   var localAdds = {};   // card id -> copies added this visit, until the rebuilt page data counts them
   var main = null, pop = null;   // the Add panel beside the results; the open set picker
@@ -106,16 +113,19 @@
   }
   function paintStatus() {
     var st = $("addStatus"), more = $("acMore"), go = $("acGo"); if (!st) return;
-    var scope = "“" + q.name + "”" + (q.setName ? " in " + q.setName : "") + (q.number ? " numbered " + q.number : "");
+    var byPrice = q.sort === "price_desc" || q.sort === "price_asc";
+    var scope = (q.name ? "for “" + q.name + "”" + (q.setName ? " in " + q.setName : "") : "in " + q.setName) + (q.number ? " numbered " + q.number : "") +
+      (q.rarity ? " · " + labelOf(RARITIES, q.rarity) : "");
+    var order = q.sort === "price_desc" ? "highest price first" : q.sort === "price_asc" ? "lowest price first" :
+      q.setId ? "by number" : (q.sort === "oldest" ? "oldest" : "newest") + " sets first";
     if (err) st.textContent = err;
-    else if (searching && !shown.length) st.innerHTML = '<span class="ac-spin" aria-hidden="true"></span>Searching TCGdex for ' + esc(scope) + "…" +
-      (slow ? " The first search for a name can take a few seconds; after that it's quick." : "");
-    else if (!q.name) st.textContent = "";
-    else if (!total) st.textContent = "No cards match " + scope + ".";
+    else if (searching && !shown.length) st.innerHTML = '<span class="ac-spin" aria-hidden="true"></span>Searching TCGdex ' + esc(scope) + "…" +
+      (!slow ? "" : byPrice ? " Sorting by price gets every card's price first, which takes a few seconds the first time." : " The first search can take a few seconds; after that it's quick.");
+    else if (!q.name && !q.setId) st.textContent = "Type a card name, or pick a set to see every card in it.";
+    else if (!total) st.textContent = "No cards " + scope + ".";
     else {
       var hidden = shown.length - visible().length;
-      st.textContent = total.toLocaleString("en-US") + " card" + (total === 1 ? "" : "s") + " for " + scope +
-        (q.setId ? " · by number" : " · " + (q.sort === "oldest" ? "oldest" : "newest") + " sets first") + (hidden ? " · " + hidden + " you own hidden" : "");
+      st.textContent = total.toLocaleString("en-US") + " card" + (total === 1 ? "" : "s") + " " + scope + " · " + order + (hidden ? " · " + hidden + " you own hidden" : "");
     }
     more.innerHTML = !err && shown.length && shown.length < total ? '<button type="button" class="ac-more" data-more' + (searching ? " disabled" : "") + ">" +
       (searching ? "Loading…" : "Show more · " + shown.length + " of " + total.toLocaleString("en-US") + " shown") + "</button>" : "";
@@ -123,11 +133,13 @@
   }
   function readForm() {
     var f = $("addForm"); if (!f) return;
-    q.name = f.elements.q.value.trim(); q.number = f.elements.number.value.trim(); q.sort = f.elements.sort.value === "oldest" ? "oldest" : "newest";
+    q.name = f.elements.q.value.trim(); q.number = f.elements.number.value.trim(); q.rarity = f.elements.rarity.value;
+    q.sort = SORTS.some(function (o) { return o[0] === f.elements.sort.value; }) ? f.elements.sort.value : "newest";
+    if (q.name.length < 2 && q.setId) q.name = "";   // a set alone lists all its cards
   }
   function search(offset) {
     if (!offset) readForm();
-    if (q.name.length < 2) { err = "Type at least two letters of a card name."; shown = []; total = 0; paintResults(); return; }
+    if (q.name.length < 2 && !q.setId) { err = "Type at least two letters of a card name, or pick a set to see every card in it."; shown = []; total = 0; paintResults(); return; }
     var my = ++seq; searching = true; err = "";
     if (!offset) {
       shown = []; total = 0; if (main) main.close(true);
@@ -136,11 +148,11 @@
     }
     paintResults();
     var qs = "q=" + encodeURIComponent(q.name) + "&setId=" + encodeURIComponent(q.setId) + "&number=" + encodeURIComponent(q.number) +
-      "&sort=" + q.sort + "&offset=" + offset;
+      "&sort=" + q.sort + "&rarity=" + encodeURIComponent(q.rarity) + "&offset=" + offset;
     api("GET", "/api/catalog/search?" + qs).then(function (out) {
       if (my !== seq) return;
       shown = shown.concat(out.results); total = out.total; needFx(out.results);
-    }, function (e) { if (my === seq) err = e.message; }).then(function () {
+    }, function (e) { if (my === seq) err = e.message.charAt(0).toUpperCase() + e.message.slice(1) + (/[.!?]$/.test(e.message) ? "" : "."); }).then(function () {
       if (my !== seq) return;
       searching = false; slow = false; clearTimeout(slowTimer); paintResults();
     });
@@ -182,7 +194,9 @@
   }
   function chooseSet(id, name) {
     q.setId = id; q.setName = name; closePicker(true); paintSetBtn();
-    var f = $("addForm"); if (f && f.elements.q.value.trim().length >= 2) search(0);
+    var f = $("addForm"); if (!f) return;
+    if (id || f.elements.q.value.trim().length >= 2) search(0);   // a set alone lists all its cards
+    else { readForm(); shown = []; total = 0; err = ""; seq++; searching = false; paintResults(); }
   }
 
   // ---- the Add panel: one card's printing, condition, quantity and notes; also the quick-add dialog ----
@@ -310,7 +324,8 @@
         '<div class="ac-setwrap"><button type="button" class="ac-pill" id="acSet" aria-haspopup="dialog" aria-expanded="false"></button></div>' +
         '<label class="ac-num"><span aria-hidden="true">#</span><input name="number" placeholder="Number" aria-label="Card number" autocomplete="off"></label>' +
         '<button type="submit" class="ac-go" id="acGo">Search</button>' +
-        '<div class="ac-tools"><label class="ac-sort">Sort<select name="sort"><option value="newest">Newest set first</option><option value="oldest">Oldest set first</option></select></label>' +
+        '<div class="ac-tools"><label class="ac-sort"><span>Sort</span><select name="sort" aria-label="Sort">' + optionsHTML(SORTS) + "</select></label>" +
+        '<label class="ac-sort"><span>Rarity</span><select name="rarity" aria-label="Rarity">' + optionsHTML(RARITIES) + "</select></label>" +
         '<button type="button" class="ac-toggle" id="acHide" aria-pressed="' + hideOwned + '"' + (dest === "collection" ? "" : " hidden") + ">Hide cards I own</button></div></form>" +
         '<div data-addbanner>' + banner() + "</div>" +
         '<div class="ac-body"><div class="ac-results"><p id="addStatus" class="add-status" role="status"></p><div id="addResults" class="ac-grid"></div><div id="acMore"></div></div>' +
@@ -319,7 +334,7 @@
       "</section>";
     if (!up) { main = null; return; }
     var f = $("addForm");
-    f.elements.q.value = q.name; f.elements.number.value = q.number; f.elements.sort.value = q.sort;
+    f.elements.q.value = q.name; f.elements.number.value = q.number; f.elements.sort.value = q.sort; f.elements.rarity.value = q.rarity;
     main = makePanel($("acPanel"), { back: $("acBack"), empty: '<p class="ac-empty">Pick a card to choose its printing and condition, then add it.</p>',
       onClose: function (id) {
         paintResults();
@@ -331,7 +346,8 @@
   if (view) {
     view.addEventListener("submit", function (ev) { if (ev.target.id === "addForm") { ev.preventDefault(); closePicker(false); search(0); } });
     view.addEventListener("change", function (ev) {
-      if (ev.target.name === "sort" && ev.target.form && ev.target.form.id === "addForm" && $("addForm").elements.q.value.trim().length >= 2) search(0);
+      if ((ev.target.name === "sort" || ev.target.name === "rarity") && ev.target.form && ev.target.form.id === "addForm" &&
+        ($("addForm").elements.q.value.trim().length >= 2 || q.setId)) search(0);
     });
     view.addEventListener("input", function (ev) {
       if (ev.target.id === "acSetQ" && pop) pop.querySelector(".ac-pop-list").innerHTML = pickerRows(ev.target.value);

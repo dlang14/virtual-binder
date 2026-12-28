@@ -46,3 +46,11 @@ def catalog_max_age(name: str, data) -> Optional[int]:
     if name.startswith(("dex_", "dexcard_")):
         return tcgdex_ttl(data)
     return None
+
+
+def server_max_age(name: str, data) -> Optional[int]:
+    """max_age for the Add cards server's cache (scripts/serve.py, the hosted API): as catalog_max_age, except that a TCGdex
+    card is asked again after REFRESH even when it is complete, since search shows (and sorts by) its market price."""
+    if name.startswith("dexcard_"):
+        return REFRESH
+    return catalog_max_age(name, data)

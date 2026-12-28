@@ -92,8 +92,34 @@ def _number_key(card_id: str) -> Tuple[str, int, str]:
     return (m.group(1).upper(), int(m.group(2)), local) if m else ("~", 0, local)
 
 
-SORTS = ("newest", "oldest")
+SORTS = ("newest", "oldest", "price_desc", "price_asc")
 POCKET_SERIE = "tcgp"   # Pokemon TCG Pocket: digital-only cards, never in a collection, so search leaves them out
+PRICE_SORT_MAX = 400    # sorting by price fetches every matching card; past this many, narrow the search first
+EUR_TO_USD = 1.1        # only to put Cardmarket euro prices in order among dollar ones; never shown
+
+# Rarity filters for Add cards: key -> TCGdex rarities (sent to TCGdex as one "eq:A|B" filter). add.js lists the same keys.
+RARITY_GROUPS = {
+    "base": ("Common", "Uncommon", "Rare"),
+    "holo": ("Rare Holo", "Holo Rare", "Holo Rare V", "Holo Rare VMAX", "Holo Rare VSTAR", "Rare Holo LV.X", "Rare PRIME"),
+    "double": ("Double rare",),
+    "ir": ("Illustration rare",),
+    "ultra": ("Ultra Rare", "Full Art Trainer"),
+    "sir": ("Special illustration rare",),
+    "hyper": ("Hyper rare", "Mega Hyper Rare", "Secret Rare"),
+    "shiny": ("Shiny rare", "Shiny rare V", "Shiny rare VMAX", "Shiny Ultra Rare", "Amazing Rare", "Radiant Rare"),
+    "ace": ("ACE SPEC Rare",),
+    "promo": ("Promo",),
+}
+
+
+class CatalogTooBroad(Exception):
+    """A price sort over more cards than PRICE_SORT_MAX: the caller should narrow it (a set, a rarity, a longer name)."""
+
+
+def _price_key(card: Optional["CatalogCard"]) -> Optional[float]:
+    if not card or not card.price:
+        return None
+    return card.price[0] * (EUR_TO_USD if card.price[1] == "EUR" else 1)
 
 
 class CatalogUnavailable(Exception):
@@ -264,19 +290,29 @@ class CardCatalog:
         return next((o.tcgplayer_id for o in cls.printings_in(detail) if alnum(o.tag) == alnum(tag) and o.tcgplayer_id), None)
 
     def browse(self, name: str, set_name: Optional[str] = None, number: Optional[str] = None,
-               limit: int = 12, offset: int = 0, set_id: Optional[str] = None, order: str = "newest") -> Tuple[List[CatalogCard], int]:
-        """One page of TCGdex cards whose name contains `name`, and how many match in all. `set_name` is filtered by TCGdex
-        itself; `set_id` (an exact TCGdex set id, from a set picker) here. Pokemon TCG Pocket cards are left out. The list is
-        in release order of the cards' sets, newest first (or oldest), then by number; in TCGdex's own order when its set
-        list isn't available. Only the cards on the page are fetched in full, a few at once; a card seen before comes from
-        the cache. Raises CatalogUnavailable."""
-        q = {"name": name}
+               limit: int = 12, offset: int = 0, set_id: Optional[str] = None, order: str = "newest",
+               rarity: Optional[str] = None) -> Tuple[List[CatalogCard], int]:
+        """One page of TCGdex cards, and how many match in all: cards whose name contains `name`, or with no name every card
+        of the set `set_id` (an exact TCGdex set id, from a set picker). `set_name` (typed) and `rarity` (a RARITY_GROUPS
+        key) are filtered by TCGdex itself; a name search's `set_id` here, from the name's cached list. Pokemon TCG Pocket
+        cards are left out. The list is in release order of the cards' sets, newest first (or oldest), then by number (in
+        TCGdex's own order when its set list isn't available), or by market price ("price_desc" / "price_asc", cards with
+        no price last). Only the cards on the page are fetched in full, a few at once, except for a price sort, which needs
+        every card's price (at most PRICE_SORT_MAX, else CatalogTooBroad). Raises CatalogUnavailable."""
+        q, by_set = {}, bool(set_id and not name)
+        if name:
+            q["name"] = name
+        if by_set:
+            q["set.id"] = "eq:" + set_id
         if number:
             q["localId"] = norm_number(number)
         if set_name:
             q["set.name"] = set_name
-        listing = self._fetch(f"{TCGDEX}/cards?{urllib.parse.urlencode(q)}",
-                              f"dexsearch_{alnum(name)}_{alnum(number)}_{alnum(set_name)}.json")
+        if rarity:
+            q["rarity"] = "eq:" + "|".join(RARITY_GROUPS[rarity])
+        cache = f"dexsearch_{alnum(name)}_{alnum(number)}_{alnum(set_name)}" + (f"_set{alnum(set_id)}" if by_set else "") + \
+            (f"_{rarity}" if rarity else "") + ".json"
+        listing = self._fetch(f"{TCGDEX}/cards?{urllib.parse.urlencode(q)}", cache)
         if not isinstance(listing, list):
             raise CatalogUnavailable("TCGdex did not answer")
         pocket = self.pocket_sets()
@@ -287,6 +323,16 @@ class CardCatalog:
             newest = order != "oldest"
             rows.sort(key=lambda b: ((-1 if newest else 1) * ranks[set_of(b["id"])] if set_of(b["id"]) in ranks else float("inf"),
                                      _number_key(b["id"])))
+        if order in ("price_desc", "price_asc"):
+            if len(rows) > PRICE_SORT_MAX:
+                raise CatalogTooBroad(f"sorting by price works on up to {PRICE_SORT_MAX} cards, and this search finds {len(rows)}")
+            with ThreadPoolExecutor(max_workers=16) as pool:
+                details = list(pool.map(lambda b: self.tcgdex_card(b["id"]), rows))
+            cards = [self.card_from_detail(d) for d in details if d]
+            priced = [c for c in cards if _price_key(c) is not None]
+            priced.sort(key=_price_key, reverse=order == "price_desc")   # stable: equal prices keep the set order
+            ordered = priced + [c for c in cards if _price_key(c) is None]
+            return ordered[offset:offset + limit], len(rows)
         page = rows[offset:offset + limit]
         with ThreadPoolExecutor(max_workers=6) as pool:
             details = list(pool.map(lambda b: self.tcgdex_card(b["id"]), page))
