@@ -208,16 +208,16 @@ button{font-family:inherit}
 .ja-v{font-size:13px;font-weight:650}
 .ja-more{align-items:center;justify-content:center;aspect-ratio:63/88;border:2px dashed #C3C6CC;border-radius:8px;background:none;cursor:pointer;font:inherit;color:var(--ink-3)}
 .ja-more b{font:800 24px var(--display);color:var(--ink)}
-.dexw{background:#16181D;color:#fff;border-radius:18px;padding:20px 22px}
+.dexw{background:#EEF1FD;color:var(--ink);border-radius:18px;padding:20px 22px}   /* a light tint of the app's blue, like the trade totals */
 .dw-h{display:flex;justify-content:space-between;align-items:baseline;font-weight:650;font-size:15px}
-.dw-h a{color:#C9CCD3;font-size:13px;font-weight:500;text-underline-offset:3px}
-.dw-big{margin:10px 0 16px;color:#A3A7B0;font-size:15px}
-.dw-big b{color:#fff;font:800 46px/1 var(--display);letter-spacing:-.04em;margin-right:6px}
+.dw-h a{color:var(--ink);font-size:13px;font-weight:500;text-underline-offset:3px}
+.dw-big{margin:10px 0 16px;color:var(--ink-3);font-size:15px}
+.dw-big b{color:var(--ink);font:800 46px/1 var(--display);letter-spacing:-.04em;margin-right:6px}
 .dw-rows{display:flex;flex-direction:column;gap:9px}
-.dw-row{display:grid;grid-template-columns:62px 1fr 64px;align-items:center;gap:10px;color:#E6E8EC;text-decoration:none;font-size:13px}
-.dw-bar{height:6px;border-radius:3px;background:#2C3038;overflow:hidden}
+.dw-row{display:grid;grid-template-columns:62px 1fr 64px;align-items:center;gap:10px;color:var(--ink);text-decoration:none;font-size:13px}
+.dw-bar{height:6px;border-radius:3px;background:rgba(22,24,29,.08);overflow:hidden}
 .dw-bar i{display:block;height:100%;border-radius:3px;min-width:2px}
-.dw-c{text-align:right;color:#A3A7B0;font:500 12px var(--mono)}
+.dw-c{text-align:right;color:var(--ink-2);font:500 12px var(--mono)}
 .dw-row:hover span:first-child{text-decoration:underline}
 
 /* ---- Pokédex ---- */
