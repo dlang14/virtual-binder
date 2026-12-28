@@ -577,6 +577,51 @@ def dex_twin(e, pool):
             return c["id"]
     return None
 
+def base_name(name):
+    """A card name without a trailing parenthetical, normalized: "Professor's Research (Professor Sada)" -> "professors research"."""
+    return norm_name(re.sub(r"\s*\(.*\)\s*$", "", name))
+
+def dex_ids(cards, dex_cards):
+    """TCGdex card id of each card in a set's card list, in order; None where TCGdex has no such card.
+
+    The Pokemon TCG API's ids differ from TCGdex's ("me55-1" is "30th-001", "sv1-1" is "sv01-001"), so the lists are
+    paired up: by number and name; then by number and the name without a parenthetical ("Professor's Research (Professor
+    Sada)" is plain "Professor's Research" on TCGdex); then by a name that only one unpaired card on each side has
+    (Celebrations' Classic Collection is "2_A" on the Pokemon TCG API but "CC001" on TCGdex). Cards already from TCGdex
+    keep their own id."""
+    by_slot, by_number = {}, {}
+    for d in dex_cards:
+        by_slot.setdefault(slot_key(d["number"], d["name"]), d["id"])
+        by_number.setdefault((norm_num(d["number"]), base_name(d["name"])), []).append(d["id"])
+    out = [c["id"] if c.get("source") == "TCGdex" else by_slot.get(slot_key(c["number"], c["name"])) for c in cards]
+    taken = set(out)
+    for i, c in enumerate(cards):
+        if out[i] is None:
+            same = [x for x in by_number.get((norm_num(c["number"]), base_name(c["name"])), []) if x not in taken]
+            if len(same) == 1:
+                out[i] = same[0]
+                taken.add(same[0])
+    left_dex, left_cards = {}, {}
+    for d in dex_cards:
+        if d["id"] not in taken:
+            left_dex.setdefault(norm_name(d["name"]), []).append(d["id"])
+    for i, c in enumerate(cards):
+        if out[i] is None:
+            left_cards.setdefault(norm_name(c["name"]), []).append(i)
+    for name, idx in left_cards.items():
+        if len(idx) == 1 and len(left_dex.get(name, [])) == 1:
+            out[idx[0]] = left_dex[name][0]
+    return out
+
+def add_dex_ids(full, cards, dex_cards):
+    """Give each completeList entry the TCGdex id the page looks its price up by, as "dexId", where that is not its own id:
+    None when TCGdex has no such card. Without a TCGdex list for the set nothing is added, and the page tries the own id."""
+    if not dex_cards:
+        return
+    for entry, dex_id in zip(full, dex_ids(cards, dex_cards)):
+        if dex_id != entry["id"]:
+            entry["dexId"] = dex_id
+
 DEX_CARD_TTL = 3 * 86400  # TCGdex card payloads (types, market prices): refetch after 3 days
 pick_price = market_price   # TCGdex market price of one card (pricing.catalog; Add cards search uses it too)
 
@@ -978,6 +1023,7 @@ def main():
         if main_list:
             full = [{"id": c["id"], "name": c["name"], "number": c["number"], "thumb": c["thumb"],
                      "slot": slot_key(c["number"], c["name"])} for c in main_list]
+            add_dex_ids(full, main_list, pool.get("dex") or [])
         sets.append({
             "key": console, "name": re.sub(r"^Pokemon ", "", console), "release": release,
             "completeList": full,

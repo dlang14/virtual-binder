@@ -347,31 +347,38 @@
     return '<button type="button" class="btn' + (on ? " wish-on" : " primary") + '" data-wish-toggle="1">' +
       (on ? "On wishlist ✓ (Remove)" : "+ Add to wishlist") + "</button>";
   }
-  // A gray slot: the card's picture and, when TCGdex knows this card id, its market price.
+  // A gray slot: the card's picture and, when TCGdex lists the card, its market price. The set list's ids can be the
+  // Pokemon TCG API's ("me55-1"); build.py adds the TCGdex id as dexId where it differs (null: TCGdex has no such card).
   function missingPopup(s, i) {
     var c = s.completeList[i], W = window.VB && window.VB.wishlist;
-    zoomWishItem = { id: c.id, name: c.name, setId: s.dexId || "", setName: s.name, number: c.number, image: c.thumb || "", tcgplayerId: "", setTotal: s.official || "" };
+    var dexId = "dexId" in c ? c.dexId : c.id, wishId = dexId || c.id;
+    zoomWishItem = { id: wishId, name: c.name, setId: dexId ? dexId.replace(/-[^-]+$/, "") : (s.dexId || ""), setName: s.name, number: c.number, image: c.thumb || "", tcgplayerId: "", setTotal: s.official || "" };
     setZoomImg(c.thumb ? [{ img: c.thumb, thumb: c.thumb, source: "db" }] : [], null);
     var buyUrl = W ? W.tcgplayerUrl(zoomWishItem) : "https://www.tcgplayer.com/search/pokemon/product?q=" + encodeURIComponent(c.name + " " + c.number);
-    $("zoomInfo").innerHTML = "<h3>" + esc(c.name) + "</h3><div>" + esc(s.name) + " · #" + esc(c.number) + " · not in your collection</div><dl><dt>Market price</dt><dd id=\"missPrice\">Looking it up on TCGdex…</dd></dl>" +
+    $("zoomInfo").innerHTML = "<h3>" + esc(c.name) + "</h3><div>" + esc(s.name) + " · #" + esc(c.number) + " · not in your collection</div><dl><dt>Market price</dt><dd id=\"missPrice\">" + (dexId ? "Looking it up on TCGdex…" : "TCGdex doesn't list this card yet, so no price here.") + "</dd></dl>" +
       '<div class="zact">' + wishBtnHTML(zoomWishItem) + '<a class="btn" id="missBuy" href="' + esc(buyUrl) + '" target="_blank" rel="noopener noreferrer">Buy on TCGplayer ↗</a></div>' +
       '<div class="hint">Set completion lists every missing card in a set with its price.</div>';
     $("zoom").hidden = false;
+    if (!dexId) return;
     var fxP = W ? W.getEurUsdRate() : Promise.resolve({ rate: 1.08, fallback: true });
     Promise.all([
       fxP,
-      fetch("https://api.tcgdex.net/v2/en/cards/" + encodeURIComponent(c.id)).then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      fetch("https://api.tcgdex.net/v2/en/cards/" + encodeURIComponent(dexId)).then(function (r) { if (!r.ok) { var err = new Error("HTTP " + r.status); err.status = r.status; throw err; } return r.json(); })
     ]).then(function (res) {
       var fx = res[0], j = res[1];
       var pp = window.VB.completion && window.VB.completion.pickPrice(j.pricing), el = $("missPrice"); if (!el) return;
-      var same = zoomWishItem && zoomWishItem.id === c.id;
+      var same = zoomWishItem && zoomWishItem.id === wishId;
       if (pp && pp.pid && same) zoomWishItem.tcgplayerId = String(pp.pid);
       var buy = $("missBuy");
       if (buy && W && same) buy.href = W.tcgplayerUrl(zoomWishItem, pp && pp.pid, j.set && j.set.cardCount && j.set.cardCount.official);
-      if (!pp) { el.textContent = "TCGdex has no price for this card."; return; }
+      if (!pp) { el.textContent = "TCGdex has no price for this card yet."; return; }
       var fmt = W ? W.formatUsdPrice(pp, fx) : null;
       el.textContent = fmt ? fmt.text + " · " + fmt.source + (pp.upd ? " · " + pp.upd : "") : (pp.cur === "USD" ? money(pp.c) : "€" + (pp.c / 100).toFixed(2)) + " · " + pp.src + (pp.upd ? " · " + pp.upd : "");
-    }).catch(function () { var el = $("missPrice"); if (el) el.textContent = "TCGdex doesn't list this card id (" + c.id + "), so no price here."; });
+    }).catch(function (err) {
+      var el = $("missPrice"); if (!el) return;
+      el.textContent = err && err.status === 404 ? "TCGdex doesn't list this card yet (" + dexId + "), so no price here."
+        : "Couldn't reach TCGdex for a price just now. Try again later.";
+    });
   }
   function missingDexPopup(k) {
     zoomWishItem = null;
