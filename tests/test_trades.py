@@ -254,27 +254,36 @@ except ImportError:   # boto3 comes with the Lambda runtime; locally these tests
 @unittest.skipIf(aws is None, "boto3 not installed")
 class DynamoTrades(unittest.TestCase):
     def test_save_writes_both_copies_in_one_conditional_transaction(self):
-        calls = []
+        calls, answers = [], []
 
         class Client:
             def transact_write_items(self, **kw):
                 calls.append(kw)
-                if len(calls) > 1:
-                    raise botocore.exceptions.ClientError({"Error": {"Code": "TransactionCanceledException", "Message": "x"}}, "TransactWriteItems")
+                if answers:
+                    raise answers.pop(0)
 
         class Table:
             name = "app"
             meta = type("M", (), {"client": Client()})()
+
+        def cancelled(*codes):
+            return botocore.exceptions.ClientError({"Error": {"Code": "TransactionCanceledException", "Message": "x"},
+                                                    "CancellationReasons": [{"Code": c} for c in codes]}, "TransactWriteItems")
         t = object.__new__(aws.DynamoTable)
         t.t = Table()
         t.trade_save(("a", "b"), "0123456789abcdef", {"status": "offered", "updatedAt": 5}, 1, None)
         items = calls[0]["TransactItems"]
-        self.assertEqual([i["Put"]["Item"]["PK"]["S"] for i in items], ["USER#a", "USER#b"])
+        # Plain values: the Table resource's client types them itself (typed ones would be wrapped again).
+        self.assertEqual([i["Put"]["Item"]["PK"] for i in items], ["USER#a", "USER#b"])
+        self.assertEqual((items[0]["Put"]["Item"]["version"], items[0]["Put"]["Item"]["updatedAt"]), (1, 5))
         self.assertEqual({i["Put"]["ConditionExpression"] for i in items}, {"attribute_not_exists(PK)"})
-        with self.assertRaises(Conflict):
+        answers.append(cancelled("None", "ConditionalCheckFailed"))
+        with self.assertRaises(Conflict):   # someone else saved first
             t.trade_save(("a", "b"), "0123456789abcdef", {"status": "accepted", "updatedAt": 6}, 2, 1)
-        self.assertEqual(calls[1]["TransactItems"][0]["Put"]["ExpressionAttributeValues"], {":v": {"N": "1"}})
-
+        self.assertEqual(calls[1]["TransactItems"][0]["Put"]["ExpressionAttributeValues"], {":v": 1})
+        answers.append(cancelled("ValidationError", "None"))
+        with self.assertRaises(botocore.exceptions.ClientError):   # a bad request is an error, not "it just changed"
+            t.trade_save(("a", "b"), "0123456789abcdef", {"status": "accepted", "updatedAt": 6}, 2, 1)
 
 if __name__ == "__main__":
     unittest.main()

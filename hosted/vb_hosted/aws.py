@@ -160,27 +160,31 @@ class DynamoTable:
         return (json.loads(str(it["data"])), int(it["version"])) if it else None
 
     def trade_save(self, subs: tuple, trade_id: str, data: dict, version: int, expect: Optional[int]) -> None:
-        """Both copies in one transaction, each conditional on the version read (or on not existing yet)."""
+        """Both copies in one transaction, each conditional on the version read (or on not existing yet).
+
+        Plain Python values: this is the Table resource's client, which converts every request to DynamoDB's typed form
+        itself (boto3 dynamodb/transform.py), transactions included. Already-typed values ({"S": ...}) would be wrapped
+        again, the key would become a map, and DynamoDB would cancel the whole transaction."""
         text = json.dumps(data, separators=(",", ":"))
         items = []
         for sub in subs:
             put = {"TableName": self.t.name,
-                   "Item": {"PK": {"S": f"USER#{sub}"}, "SK": {"S": f"TRADE#{trade_id}"}, "data": {"S": text},
-                            "version": {"N": str(version)}, "status": {"S": str(data.get("status", ""))},
-                            "updatedAt": {"N": str(int(data.get("updatedAt") or 0))}}}
+                   "Item": {"PK": f"USER#{sub}", "SK": f"TRADE#{trade_id}", "data": text, "version": version,
+                            "status": str(data.get("status", "")), "updatedAt": int(data.get("updatedAt") or 0)}}
             if expect is None:
                 put["ConditionExpression"] = "attribute_not_exists(PK)"
             else:
-                put.update(ConditionExpression="#v = :v", ExpressionAttributeNames={"#v": "version"},
-                           ExpressionAttributeValues={":v": {"N": str(expect)}})
+                put.update(ConditionExpression="#v = :v", ExpressionAttributeNames={"#v": "version"}, ExpressionAttributeValues={":v": expect})
             items.append({"Put": put})
         try:
             self.t.meta.client.transact_write_items(TransactItems=items)
         except ClientError as e:
-            if _code(e) in ("TransactionCanceledException", "ConditionalCheckFailedException"):
+            # Only a lost race is a Conflict; anything else (a bad request, throttling) is a real error, logged with its reasons.
+            reasons = [str((r or {}).get("Code") or "None") for r in e.response.get("CancellationReasons") or ()]
+            if _code(e) == "TransactionCanceledException" and reasons and all(r in ("None", "ConditionalCheckFailed", "TransactionConflict") for r in reasons):
                 raise Conflict(trade_id) from None
+            print(f"trade_save {trade_id}: {_code(e)} {reasons}")
             raise
-
 
 
 MISSING = ("NoSuchKey", "404", "NotFound")
