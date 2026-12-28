@@ -31,6 +31,7 @@ os.makedirs(CACHE, exist_ok=True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pricing import (CardCatalog, IdRegistry, JustTcgClient, PricingService, TtlCache, PRICE_TTL)  # noqa: E402
+from pricing.catalog import market_price  # noqa: E402
 from pricing.collection import price_entries  # noqa: E402
 from pricing.net import get_keys  # noqa: E402
 from manage.store import row_keys  # noqa: E402
@@ -577,23 +578,7 @@ def dex_twin(e, pool):
     return None
 
 DEX_CARD_TTL = 3 * 86400  # TCGdex card payloads (types, market prices): refetch after 3 days
-TCGP_VARIANTS = ["normal", "holofoil", "reverse-holofoil", "1st-edition-holofoil", "1st-edition-normal", "unlimited-holofoil", "unlimited"]
-
-def pick_price(pricing):
-    """Market price from TCGdex 'pricing': TCGplayer market price in USD (normal print first), else the
-    Cardmarket trend in EUR. None when TCGdex has no price. Never estimated."""
-    tp = (pricing or {}).get("tcgplayer") or {}
-    variants = [v for v in TCGP_VARIANTS if v in tp] + [v for v in tp if v not in TCGP_VARIANTS and isinstance(tp[v], dict)]
-    for v in variants:
-        mp = (tp.get(v) or {}).get("marketPrice")
-        if isinstance(mp, (int, float)) and mp > 0:
-            return {"c": round(mp * 100), "cur": "USD", "src": "TCGplayer market", "var": v,
-                    "pid": tp[v].get("productId"), "upd": (tp.get("updated") or "")[:10]}
-    cm = (pricing or {}).get("cardmarket") or {}
-    for k in ("trend", "avg"):
-        if isinstance(cm.get(k), (int, float)) and cm[k] > 0:
-            return {"c": round(cm[k] * 100), "cur": "EUR", "src": "Cardmarket " + k, "upd": (cm.get("updated") or "")[:10]}
-    return None
+pick_price = market_price   # TCGdex market price of one card (pricing.catalog; Add cards search uses it too)
 
 def tcgdex_catalog():
     """Every English TCGdex set, newest first: [{id, name, total, official, serie}]."""

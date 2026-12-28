@@ -17,13 +17,14 @@ from typing import Callable, Dict, Optional
 from pricing import (CardCatalog, CardRef, CatalogCard, CatalogUnavailable, Condition, IdRegistry, PrintingOption, parse_condition,
                      strip_wear_words)
 from pricing.domain import alnum
-from pricing.catalog import set_score
+from pricing.catalog import SORTS, set_score
 
 from .originals import CLASSIC_PTCG, OriginalImages, PtcgCdn, tcgplayer_image
 from .store import CsvCollection, Row
 
 MAX_QTY, MAX_NOTE = 999, 200
 CARD_ID = re.compile(r"^[A-Za-z0-9._+-]{1,40}$")
+SET_ID = re.compile(r"^[A-Za-z0-9._-]{1,32}$")   # a TCGdex set id: base1, sv03.5, 30th-c, P-A
 STALE = "that row is no longer in the collection file; rebuild and reload the page"
 
 
@@ -97,11 +98,20 @@ class CollectionService:
         self.printed_numbers = printed_numbers or {}
 
     # ---------------------------------------------------------- search
-    def search(self, name: str, set_name: str = "", number: str = "", limit: int = 12, offset: int = 0) -> dict:
+    def search(self, name: str, set_name: str = "", number: str = "", limit: int = 12, offset: int = 0,
+               set_id: str = "", order: str = "newest") -> dict:
+        """A page of cards whose name contains `name`, newest sets first (order "oldest" turns that round), each with its
+        TCGdex market price. `set_name` is a typed set name; `set_id` an exact TCGdex set id from a set picker."""
         if len((name or "").strip()) < 2:
             raise ServiceError(400, "type at least two letters of a card name")
+        set_id = (set_id or "").strip()
+        if set_id and not SET_ID.match(set_id):
+            raise ServiceError(400, "not a set id")
+        if order not in SORTS:
+            raise ServiceError(400, "sort is " + " or ".join(SORTS))
         try:
-            cards, total = self.catalog.browse(name.strip(), self.aliases.tcgdex_name(set_name.strip()) or None, number.strip() or None, limit, offset)
+            cards, total = self.catalog.browse(name.strip(), self.aliases.tcgdex_name(set_name.strip()) or None, number.strip() or None,
+                                               limit, offset, set_id=set_id or None, order=order)
         except CatalogUnavailable as e:
             raise ServiceError(502, f"{e}; try again in a moment") from None
         with ThreadPoolExecutor(max_workers=6) as pool:   # each card without a picture may ask the CDN
@@ -162,7 +172,8 @@ class CollectionService:
     def _view(c: CatalogCard) -> dict:
         thumb = c.image.rsplit("/", 1)[0] + "/low.webp" if c.image else None
         return {"id": c.card_id, "name": c.name, "set": c.set_name, "number": c.number, "rarity": c.rarity,
-                "image": thumb, "tcgplayerId": c.tcgplayer_id, "printings": [{"key": o.key, "label": o.label} for o in c.printings]}
+                "image": thumb, "tcgplayerId": c.tcgplayer_id, "printings": [{"key": o.key, "label": o.label} for o in c.printings],
+                "price": {"cents": c.price[0], "currency": c.price[1], "source": c.price[2]} if c.price else None}
 
     # ---------------------------------------------------------- add
     def add(self, card_id: str, condition, qty=1, notes: str = "", printing: Optional[str] = None) -> dict:

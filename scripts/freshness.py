@@ -12,6 +12,7 @@ from pricing.catalog import CardCatalog
 
 REFRESH = 3 * 86400            # seconds before a set list or card that may still change is asked again
 SEARCH_TTL = 7 * 86400         # TCGdex name searches (dexsearch_*.json)
+SETS_TTL = 7 * 86400           # TCGdex's set list and series (tcgdex_sets_en.json, tcgdex_serie_en_*.json), as in build.py
 NEW_SET = timedelta(days=365)  # a set released this recently can still gain cards
 
 
@@ -40,6 +41,8 @@ def catalog_max_age(name: str, data) -> Optional[int]:
     """max_age for a cache file the card catalog reads, from its name and cached content (None: kept for good)."""
     if name.startswith("dexsearch_"):
         return SEARCH_TTL
+    if name.startswith(("tcgdex_sets_", "tcgdex_serie")):
+        return SETS_TTL
     if name.startswith(("dex_", "dexcard_")):
         return tcgdex_ttl(data)
     return None

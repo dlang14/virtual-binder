@@ -143,8 +143,37 @@ class Search(Base):
         self.assertEqual(out["total"], 2)
         self.assertEqual(out["results"][0], {"id": "ts-1", "name": "Testmon", "set": "Test Set", "number": "1", "rarity": "Rare",
                                              "image": "https://img.test/ts-1/low.webp", "tcgplayerId": "9",
-                                             "printings": [{"key": "default", "label": "Standard"}]})
+                                             "printings": [{"key": "default", "label": "Standard"}], "price": None})
         self.assertIsNone(out["results"][1]["tcgplayerId"])
+
+    def test_results_are_newest_set_first_without_pocket_cards_and_carry_the_market_price(self):
+        self.fetch.pages.update({
+            "dexsearch_pricemon__.json": [{"id": "old-2"}, {"id": "new-10"}, {"id": "A1-5"}, {"id": "new-2"}, {"id": "zz-1"}, {"id": "old-1"}],
+            "tcgdex_sets_en.json": [{"id": "old"}, {"id": "A1"}, {"id": "new"}],   # TCGdex lists sets oldest first
+            "tcgdex_serie_en_tcgp.json": {"id": "tcgp", "sets": [{"id": "A1"}]},   # Pokemon TCG Pocket
+            "dexcard_en_old-1.json": {**tcg("old-1", "Pricemon", "1", "Old Set"), "pricing": {"tcgplayer": {"holofoil": {"marketPrice": 12.5}}}},
+            "dexcard_en_old-2.json": {**tcg("old-2", "Pricemon", "2", "Old Set"), "pricing": {"cardmarket": {"trend": 3.2}}},
+            "dexcard_en_new-2.json": tcg("new-2", "Pricemon", "2", "New Set"),
+            "dexcard_en_new-10.json": tcg("new-10", "Pricemon", "10", "New Set"),
+            "dexcard_en_zz-1.json": tcg("zz-1", "Pricemon", "1", "A set TCGdex doesn't list"),
+            "dexcard_en_A1-5.json": tcg("A1-5", "Pricemon", "5", "Pocket Set")})
+        out = self.svc.search("Pricemon")
+        self.assertEqual((out["total"], [c["id"] for c in out["results"]]), (5, ["new-2", "new-10", "old-1", "old-2", "zz-1"]))
+        prices = {c["id"]: c["price"] for c in out["results"]}
+        self.assertEqual(prices["old-1"], {"cents": 1250, "currency": "USD", "source": "TCGplayer market"})
+        self.assertEqual(prices["old-2"], {"cents": 320, "currency": "EUR", "source": "Cardmarket trend"})
+        self.assertIsNone(prices["new-2"])
+        self.assertEqual([c["id"] for c in self.svc.search("Pricemon", order="oldest")["results"]], ["old-1", "old-2", "new-2", "new-10", "zz-1"])
+        narrowed = self.svc.search("Pricemon", set_id="new")
+        self.assertEqual((narrowed["total"], [c["id"] for c in narrowed["results"]]), (2, ["new-2", "new-10"]))
+        status, routed = Server.call_route(self.svc, "/api/catalog/search?q=Pricemon&setId=old&sort=oldest")
+        self.assertEqual((status, [c["id"] for c in routed["results"]]), (200, ["old-1", "old-2"]))
+
+    def test_a_bad_set_id_or_sort_is_a_clean_error(self):
+        for kw in ({"set_id": "../x"}, {"order": "price"}):
+            with self.assertRaises(ServiceError) as cm:
+                self.svc.search("Testmon", **kw)
+            self.assertEqual(cm.exception.status, 400)
 
     def test_number_and_set_narrow_the_query_on_the_server(self):
         self.svc.search("Testmon", number="2")
