@@ -287,6 +287,8 @@ PKMNPRICES_API_KEY=...
 
 Every night at 08:00 UTC (3 AM ET) an SST Cron runs **Refresh prices** for every account with a collection, so the per-card price history gets one point a day. Nightly and manual refreshes always refetch JustTCG prices (they ignore the 24-hour cache). If a card gets no fresh quote, the last listed JustTCG price is kept. A CSV upload still uses the cache. Add, edit and remove still use `--price-new-only`. Details: [docs/hosting.md, Nightly refresh](docs/hosting.md#nightly-refresh).
 
+**Trades**: put your binders next to a friend's shared binders, pick cards for each side with their prices and totals in view, and send an offer. They accept, decline or send it back changed; after you swap the cards in person, you each tap **I've handed over my cards** and the cards move between your collections. A red count on the Trades tab shows what needs you. Details: [docs/hosting.md, Trades](docs/hosting.md#trades).
+
 **Refresh prices** is for admins only; everyone else gets the nightly refresh. The **Admin** tab shows JustTCG usage under the app's one key: JustTCG's own daily and monthly counters (as last reported), and every request the app logged per user and trigger (one HTTP call per batch of up to 20 cards; a 0-request run is not logged). Details: [docs/hosting.md, JustTCG usage](docs/hosting.md#justtcg-usage).
 
 ## Tests
@@ -348,7 +350,7 @@ tests/              unit tests (python3 -m unittest discover -s tests)
 data/sample-collection.csv   made-up example rows to try the site
 hosted/vb_hosted/    hosted API and page builder (AWS Lambda)
 hosted/devstack.py  local preview of the hosted site with a fake sign-in
-web/                hosted page build: sign-in, Account and Admin tabs, iPhone layout
+web/                hosted page build: sign-in, Trades (trades.js), Friends, Account and Admin tabs, iPhone layout
 infra/              OpenTofu: DNS zone, Cognito, DynamoDB, S3, secrets
 sst.config.ts       SST: API, builder Lambda, CloudFront site and domain
 ```

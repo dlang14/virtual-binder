@@ -150,6 +150,9 @@ export default $config({
       },
       permissions: [
         tableAccess,
+        // Trades (trades.py): a person's trades are one Query; the two copies of a trade are written in one
+        // TransactWriteItems, which needs only PutItem on the table (above).
+        { actions: ["dynamodb:Query"], resources: [tableArn] },
         listBucket,
         {
           actions: ["s3:GetObject", "s3:PutObject"],

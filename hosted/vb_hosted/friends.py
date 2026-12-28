@@ -448,7 +448,8 @@ def list_shared_binders(viewer: auth.Principal, table, objects, directory) -> di
     return {"binders": items}
 
 
-def get_shared_binder(viewer: auth.Principal, oid: str, bid: str, table, objects, directory) -> dict:
+def get_shared_binder(viewer: auth.Principal, oid: str, bid: str, table, objects, directory, force_prices: bool = False) -> dict:
+    """One shared binder. force_prices (the trade builder) includes prices even when the owner doesn't share them."""
     if not OWNER_ID.match(oid) or not BINDER_ID.match(bid):
         raise HttpError(404, "shared binder not found")
     friend = next((u for u in _active_friends(viewer, directory, table, include_self=True) if owner_id(str(u["sub"])) == oid), None)
@@ -467,9 +468,9 @@ def get_shared_binder(viewer: auth.Principal, oid: str, bid: str, table, objects
         if all_cards is None:
             raise HttpError(404, "shared binder not found")
         entries, _, _, sets_by_key, set_order, generated = _index_view(_parse_view(objects.get(keys.view(sub))))
-        return {**owner, "binder": _detail_all_cards(entries, sets_by_key, set_order, generated, all_cards["sharePrices"])}
+        return {**owner, "binder": _detail_all_cards(entries, sets_by_key, set_order, generated, all_cards["sharePrices"] or force_prices)}
     binder = next((b for b in _shared_binders_of(store) if str(b.get("id")) == bid), None)
     if binder is None:
         raise HttpError(404, "shared binder not found")
     _, by_key, by_pc, sets_by_key, _, generated = _index_view(_parse_view(objects.get(keys.view(sub))))
-    return {**owner, "binder": _detail(binder, by_key, by_pc, sets_by_key, generated)}
+    return {**owner, "binder": _detail(dict(binder, sharePrices=True) if force_prices else binder, by_key, by_pc, sets_by_key, generated)}
