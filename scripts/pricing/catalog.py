@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Callable, List, Optional, Sequence, Tuple
@@ -56,6 +57,43 @@ class CatalogCard:
     marks: Tuple[str, ...] = ()      # stamp / pattern / distribution that make this a special product ("Pokemon Center Exclusive")
     rarity: Optional[str] = None
     printings: Tuple[PrintingOption, ...] = ()
+    price: Optional[Tuple[int, str, str]] = None   # TCGdex market price: (cents, "USD" | "EUR", source), see market_price()
+
+
+TCGP_VARIANTS = ["normal", "holofoil", "reverse-holofoil", "1st-edition-holofoil", "1st-edition-normal", "unlimited-holofoil", "unlimited"]
+
+
+def market_price(pricing) -> Optional[dict]:
+    """Market price from a TCGdex card's 'pricing': the TCGplayer market price in USD (normal print first), else the
+    Cardmarket trend in EUR. None when TCGdex has no price. Never estimated. (build.py's Set Completion uses it too.)"""
+    tp = (pricing or {}).get("tcgplayer") or {}
+    variants = [v for v in TCGP_VARIANTS if v in tp] + [v for v in tp if v not in TCGP_VARIANTS and isinstance(tp[v], dict)]
+    for v in variants:
+        mp = (tp.get(v) or {}).get("marketPrice")
+        if isinstance(mp, (int, float)) and mp > 0:
+            return {"c": round(mp * 100), "cur": "USD", "src": "TCGplayer market", "var": v,
+                    "pid": tp[v].get("productId"), "upd": (tp.get("updated") or "")[:10]}
+    cm = (pricing or {}).get("cardmarket") or {}
+    for k in ("trend", "avg"):
+        if isinstance(cm.get(k), (int, float)) and cm[k] > 0:
+            return {"c": round(cm[k] * 100), "cur": "EUR", "src": "Cardmarket " + k, "upd": (cm.get("updated") or "")[:10]}
+    return None
+
+
+def set_of(card_id: str) -> str:
+    """The TCGdex set id in a card id: 'sv03.5-025' -> 'sv03.5', '30th-c-58' -> '30th-c', 'P-A-009' -> 'P-A'."""
+    return card_id.rsplit("-", 1)[0] if "-" in card_id else ""
+
+
+def _number_key(card_id: str) -> Tuple[str, int, str]:
+    """Sorts a set's cards by printed number: 2 before 10, TG01 after the plain numbers."""
+    local = card_id.rsplit("-", 1)[-1]
+    m = re.match(r"^([A-Za-z]*)(\d+)", local)
+    return (m.group(1).upper(), int(m.group(2)), local) if m else ("~", 0, local)
+
+
+SORTS = ("newest", "oldest")
+POCKET_SERIE = "tcgp"   # Pokemon TCG Pocket: digital-only cards, never in a collection, so search leaves them out
 
 
 class CatalogUnavailable(Exception):
@@ -173,9 +211,22 @@ class CardCatalog:
         return out
 
     def card_from_detail(self, d: dict) -> CatalogCard:
+        mp = market_price(d.get("pricing"))
         return CatalogCard("tcgdex", d["id"], d.get("name", ""), (d.get("set") or {}).get("name", ""), str(d.get("localId", "")),
                            (d.get("image") + "/high.webp") if d.get("image") else None, self.tcgplayer_id_in(d),
-                           rarity=d.get("rarity"), printings=self.printings_in(d))
+                           rarity=d.get("rarity"), printings=self.printings_in(d),
+                           price=(mp["c"], mp["cur"], mp["src"]) if mp else None)
+
+    def set_ranks(self) -> dict:
+        """{TCGdex set id: its place in release order (0 = oldest)}; empty when TCGdex's set list isn't available.
+        The same cached file as build.py's set catalog."""
+        sets = self._fetch(f"{TCGDEX}/sets", "tcgdex_sets_en.json")
+        return {s["id"]: i for i, s in enumerate(sets)} if isinstance(sets, list) else {}
+
+    def pocket_sets(self) -> frozenset:
+        """Set ids of Pokemon TCG Pocket (digital only); empty when TCGdex doesn't answer."""
+        serie = self._fetch(f"{TCGDEX}/series/{POCKET_SERIE}", f"tcgdex_serie_en_{POCKET_SERIE}.json")
+        return frozenset(s["id"] for s in (serie or {}).get("sets") or []) if isinstance(serie, dict) else frozenset()
 
     @classmethod
     def printings_in(cls, d: dict) -> Tuple[PrintingOption, ...]:
@@ -213,9 +264,12 @@ class CardCatalog:
         return next((o.tcgplayer_id for o in cls.printings_in(detail) if alnum(o.tag) == alnum(tag) and o.tcgplayer_id), None)
 
     def browse(self, name: str, set_name: Optional[str] = None, number: Optional[str] = None,
-               limit: int = 12, offset: int = 0) -> Tuple[List[CatalogCard], int]:
-        """One page of TCGdex cards whose name contains `name` (set filtered by TCGdex itself), and how many match in all.
-        Only the cards on the page are fetched in full; a card seen before comes from the cache. Raises CatalogUnavailable."""
+               limit: int = 12, offset: int = 0, set_id: Optional[str] = None, order: str = "newest") -> Tuple[List[CatalogCard], int]:
+        """One page of TCGdex cards whose name contains `name`, and how many match in all. `set_name` is filtered by TCGdex
+        itself; `set_id` (an exact TCGdex set id, from a set picker) here. Pokemon TCG Pocket cards are left out. The list is
+        in release order of the cards' sets, newest first (or oldest), then by number; in TCGdex's own order when its set
+        list isn't available. Only the cards on the page are fetched in full, a few at once; a card seen before comes from
+        the cache. Raises CatalogUnavailable."""
         q = {"name": name}
         if number:
             q["localId"] = norm_number(number)
@@ -225,8 +279,18 @@ class CardCatalog:
                               f"dexsearch_{alnum(name)}_{alnum(number)}_{alnum(set_name)}.json")
         if not isinstance(listing, list):
             raise CatalogUnavailable("TCGdex did not answer")
-        details = (self.tcgdex_card(b["id"]) for b in listing[offset:offset + limit])
-        return [self.card_from_detail(d) for d in details if d], len(listing)
+        pocket = self.pocket_sets()
+        rows = [b for b in listing if isinstance(b, dict) and b.get("id") and set_of(b["id"]) not in pocket
+                and (not set_id or set_of(b["id"]) == set_id)]
+        ranks = self.set_ranks()
+        if ranks:   # sets TCGdex doesn't list go last either way
+            newest = order != "oldest"
+            rows.sort(key=lambda b: ((-1 if newest else 1) * ranks[set_of(b["id"])] if set_of(b["id"]) in ranks else float("inf"),
+                                     _number_key(b["id"])))
+        page = rows[offset:offset + limit]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            details = list(pool.map(lambda b: self.tcgdex_card(b["id"]), page))
+        return [self.card_from_detail(d) for d in details if d], len(rows)
 
     # -------------------------------------------------------------- PkmnPrices
     def pkmn_search(self, name: str, number: Optional[str], set_names: Sequence[str]) -> Tuple[List[CatalogCard], str, bool]:
