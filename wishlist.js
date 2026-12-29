@@ -227,6 +227,7 @@
       : '<div class="cp none" title="No TCGdex price available">—</div>';
     return '<div class="ccard wcard" data-widx="' + idx + '">' +
       '<div class="cimg" data-wzoom="' + idx + '" title="Click for details">' + cardImgHTML(it, rec) + "</div>" +
+      (VB.inspectBtn ? VB.inspectBtn('data-wzoom="' + idx + '"', it.name) : "") +   // the same magnifier as everywhere else; opens the same details
       '<button type="button" class="wrm" data-wrm="' + idx + '" aria-label="Remove ' + esc(it.name) + ' from wishlist" title="Remove from wishlist">×</button>' +
       '<div class="cn" title="' + esc(it.name) + '">' + esc(it.name) + "</div>" +
       '<div class="cs">' + esc(it.setName || it.setId || "Unknown set") + (it.number ? " · #" + esc(it.number) : "") +

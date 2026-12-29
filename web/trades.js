@@ -1,15 +1,16 @@
 // Hosted site only: trades between friends (the server side is hosted/vb_hosted/trades.py).
-// The Trades tab lists your trades (Needs you, Accepted, Waiting on them, History) with a red count on the tab, the
-// browser tab's title and a short message when something new needs you. A trade opens to its offer, accept / change /
-// decline, and the hand-over step; the builder puts your binders beside a friend's shared binders, as binder pages or as
-// a list, with each card's price and the two totals as you go.
+// The Trades tab shows one of three tabs at a time (Active, Accepted, Declined), with a colored pill per trade, and a red
+// count on the tab, in the browser tab's title and as a short message when something new needs you. A trade opens to its
+// offer, accept / change / decline, and the hand-over step. The builder lists your cards beside a friend's shared cards,
+// each filterable by set (with your completion of it), searchable and sortable, with prices and both totals as you go.
+// Any card can be inspected (VB.inspect in app.js).
 // Routes: #trades, #trades/<id>, #trades/new (pick a person), #trades/new:<owner id>, #trades/counter:<id>.
 (function () {
   "use strict";
   var VB = window.VB, view = document.getElementById("tradesView");
   if (!VB || !window.VB_HOSTED || !view) return;
   var D = VB.D, esc = VB.esc, money = VB.money;
-  var TITLE = document.title, POLL_MS = 60000, EVEN = 0.1;
+  var TITLE = document.title, POLL_MS = 60000, EVEN = 0.05;
 
   function api(method, path, body) {
     return window.fetch(path, { method: method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined })
@@ -27,12 +28,24 @@
     if (d < 172800) return "yesterday";
     var t = new Date(sec * 1000); return MON[t.getMonth()] + " " + t.getDate();
   }
+  // The verdict, from your side, measured against what you give: within 5% either way is even (blue); getting at least 5%
+  // more is in your favor (green); giving more than 5% more is against you (red). The bars and pills use the same colors.
   function fair(give, get, who) {
-    if (!give || !get) return { label: give || get ? "One-sided" : "Add cards to both sides", cls: "", text: "" };
-    var diff = get - give, pct = Math.abs(diff) / Math.max(give, get);
-    var label = pct <= EVEN ? "About even" : diff > 0 ? "In your favor" : "In " + who + "\u2019s favor";
-    return { label: label, cls: pct <= EVEN ? "even" : diff > 0 ? "you" : "them",
-      text: diff === 0 ? "Exactly even" : (diff > 0 ? "You get " : "You give ") + money(Math.abs(diff)) + " more (" + Math.round(pct * 100) + "%)" };
+    if (!give && !get) return { label: "Add cards to both sides", cls: "", text: "" };
+    if (!give) return { label: "In your favor", cls: "you", text: "You get " + money(get) + " and give nothing" };
+    if (!get) return { label: "In " + who + "\u2019s favor", cls: "them", text: "You give " + money(give) + " and get nothing" };
+    var diff = get - give, pct = diff / give, cls = pct >= EVEN ? "you" : pct < -EVEN ? "them" : "even";
+    return { label: cls === "even" ? "About even" : cls === "you" ? "In your favor" : "In " + who + "\u2019s favor", cls: cls,
+      text: diff === 0 ? "Exactly even" : (diff > 0 ? "You get " : "You give ") + money(Math.abs(diff)) + " more (" + Math.round(Math.abs(pct) * 100) + "%)" };
+  }
+  function bar(g, r, f) {   // what you give in gray, what you get in the verdict's color
+    return '<div class="tr-bar ' + (f.cls || "") + '" aria-hidden="true"><i style="width:' + (g + r ? 100 * g / (g + r) : 50) + '%"></i><i style="width:' + (g + r ? 100 * r / (g + r) : 50) + '%"></i></div>';
+  }
+  // Inspecting a card in a trade: its picture large, its condition, price and copies (VB.inspect in app.js)
+  function inspectItem(it, owner, count) {
+    VB.inspect({ name: it.name, variant: it.variant, set: it.setName, number: it.number, rarity: it.rarity, images: it.images,
+      rows: [["Condition", wearText(it)], ["Price", money(it.unitCents) + (count > 1 ? " each · " + money(it.unitCents * count) + " for " + count : "")],
+        ["In this trade", count ? String(count) : ""], ["Copies", it.qty > 1 ? String(it.qty) : ""], ["Owner", owner]] });
   }
   function wearText(it) { return it.graded ? it.grade : VB.WEAR[it.wear] || "Near Mint"; }
   function img(it) { return VB.imgTag(it.images || [], { alt: it.name, lazy: true, fbHtml: VB.placeholder(it.name, it.setName, it.number) }); }
@@ -134,10 +147,15 @@
     VB.go("trades", null);
   }
 
-  // ---- the list ----
-  var SECTIONS = [["needs", "Needs you", "New offers, changed offers, and trades your friend has handed over"],
-    ["accepted", "Accepted \u00b7 swap in person", "Meet up, swap the cards, then each tap \u201cI\u2019ve handed over mine\u201d"],
-    ["waiting", "Waiting on them", "Offers you sent"], ["history", "History", "Completed, declined and cancelled"]];
+  // ---- the list: three tabs, one shown at a time ----
+  // Active: open offers, yours and theirs. Accepted: swapping in person, and finished trades. Declined: declined,
+  // cancelled, and offers replaced by a changed one.
+  var TABS = [["active", "Active", ["offered"]], ["accepted", "Accepted", ["accepted", "completing", "completed"]],
+    ["declined", "Declined", ["declined", "cancelled", "countered"]]];
+  var HINTS = { active: "Offers waiting on you or on your friend. Ones that need you come first.",
+    accepted: "Meet up and swap the cards, then each tap \u201cI\u2019ve handed over mine\u201d. Finished trades stay here.",
+    declined: "Declined and cancelled trades, and offers that were changed and sent back." };
+  var tab = null;   // the tab on screen; first visit: the first one with something that needs you
   function head() {
     return '<div class="phead"><div><h1 class="title">Trades</h1><p class="subl">Offers between you and your friends. Cards move between binders once you both mark your side handed over.</p></div>' +
       '<button type="button" class="btn primary tr-new" data-go="trades/new">New trade</button></div>';
@@ -157,11 +175,13 @@
     });
     return out;
   }
+  // One color per kind of state, so they're easy to tell apart (hosted.css .tr-pill.*)
   function pill(t) {
-    var p = t.status === "offered" ? (t.youSent ? ["Offer sent", "gray"] : [t.counterOf ? "Changed offer" : "New offer", "blue"])
-      : t.status === "accepted" ? (t.handed.them && !t.handed.you ? [t.friend.name + " handed over", "green"] : t.handed.you && !t.handed.them ? ["You handed over", "gray"] : ["Accepted", "gray"])
-      : t.status === "completing" ? ["Moving cards", "blue"] : t.status === "completed" ? ["Completed", "green"]
-      : [cap(t.status), "gray"];
+    var p = t.status === "offered" ? (t.youSent ? (t.counterOf ? ["Changed offer sent", "sent"] : ["Offer sent", "sent"]) : t.counterOf ? ["Changed offer", "changed"] : ["New offer", "new"])
+      : t.status === "accepted" ? (t.handed.them && !t.handed.you ? [t.friend.name + " handed over", "handed"] : t.handed.you && !t.handed.them ? ["You handed over", "waiting"] : ["Accepted", "accepted"])
+      : t.status === "completing" ? ["Moving cards", "new"] : t.status === "completed" ? ["Completed", "done"]
+      : t.status === "declined" ? ["Declined", "declined"] : t.status === "cancelled" ? ["Cancelled", "cancelled"] : t.status === "countered" ? ["Countered", "countered"]
+      : [cap(t.status), "cancelled"];
     return '<span class="tr-pill ' + p[1] + '">' + esc(p[0]) + "</span>";
   }
   function when(t) {
@@ -183,23 +203,28 @@
     };
     return '<div class="tr-row"><div class="tr-who"><span class="tr-av" style="--bc:' + VB.colorFor("friend:" + t.friend.ownerId) + '" aria-hidden="true">' + esc(t.friend.name.charAt(0).toUpperCase()) + "</span>" +
       '<div><div class="tr-wl"><b>' + esc(t.friend.name) + "</b>" + pill(t) + '</div><span class="tr-when">' + esc(when(t)) + "</span></div></div>" +
-      '<div class="tr-trade">' + side(t.section === "history" ? "You gave" : "You give", t.youGive, t.giveCents) + side(t.section === "history" ? "You got" : "You get", t.youGet, t.getCents) +
+      '<div class="tr-trade">' + side(t.status === "completed" ? "You gave" : "You give", t.youGive, t.giveCents) + side(t.status === "completed" ? "You got" : "You get", t.youGet, t.getCents) +
       '<span class="tr-fair ' + f.cls + '">' + esc(f.label) + "</span></div>" +
       '<div class="tr-act">' + act + "</div>" +
       (t.problem ? '<p class="tr-warn">' + esc(t.problem) + "</p>" : "") +
       (warn || []).map(function (w) { return '<p class="tr-warn">' + esc(w) + "</p>"; }).join("") + "</div>";
   }
+  function inTab(t, k) { return TABS.filter(function (x) { return x[0] === k; })[0][2].indexOf(t.status) >= 0; }
   function renderList() {
     if (cur) return;
     if (!S.list) { view.innerHTML = head() + '<p class="muted">Loading your trades\u2026</p>'; return; }
-    var warn = overlaps(S.list), any = S.list.length;
-    view.innerHTML = head() + (any ? SECTIONS.map(function (sec) {
-      var rows = S.list.filter(function (t) { return t.section === sec[0]; });
-      if (!rows.length && sec[0] !== "needs") return "";
-      return '<section class="tr-sec" aria-label="' + esc(sec[1]) + '"><h2>' + esc(sec[1]) + '<span class="tr-n' + (sec[0] === "needs" && rows.length ? " hot" : "") + '">' + rows.length + "</span>" +
-        '<span class="muted">' + esc(sec[2]) + "</span></h2>" +
-        (rows.length ? rows.map(function (t) { return rowHTML(t, warn[t.id]); }).join("") : '<p class="muted tr-none">Nothing needs you right now.</p>') + "</section>";
-    }).join("") : '<div class="bempty"><h2>No trades yet</h2><p>Pick a friend, put cards from your binders next to cards from theirs, and send an offer. Prices show on every card, so you can see whether it\u2019s even.</p>' +
+    var warn = overlaps(S.list);
+    if (!tab) tab = (TABS.filter(function (x) { return S.list.some(function (t) { return t.needsYou && inTab(t, x[0]); }); })[0] || TABS[0])[0];
+    var rows = S.list.filter(function (t) { return inTab(t, tab); });
+    rows.sort(function (a, b) { return (b.needsYou - a.needsYou) || (b.updatedAt - a.updatedAt); });   // what needs you first
+    var tabs = '<div class="tr-tabs" role="tablist" aria-label="Trades">' + TABS.map(function (x) {
+      var all = S.list.filter(function (t) { return inTab(t, x[0]); }), needs = all.filter(function (t) { return t.needsYou; }).length, on = x[0] === tab;
+      return '<button type="button" role="tab" id="trTab-' + x[0] + '" data-ttab="' + x[0] + '" aria-selected="' + on + '" aria-controls="trPanel" tabindex="' + (on ? 0 : -1) + '" class="' + (on ? "on" : "") + '">' +
+        esc(x[1]) + (needs ? '<span class="tr-n hot" aria-label="' + plural(needs, "trade") + ' need you">' + needs + "</span>" : '<span class="tr-n">' + all.length + "</span>") + "</button>";
+    }).join("") + "</div>";
+    view.innerHTML = head() + (S.list.length ? tabs + '<section class="tr-sec" id="trPanel" role="tabpanel" aria-labelledby="trTab-' + tab + '"><p class="muted tr-hint">' + esc(HINTS[tab]) + "</p>" +
+        (rows.length ? rows.map(function (t) { return rowHTML(t, warn[t.id]); }).join("") : '<p class="muted tr-none">Nothing here right now.</p>') + "</section>"
+      : '<div class="bempty"><h2>No trades yet</h2><p>Pick a friend, put cards from your binders next to cards from theirs, and send an offer. Prices show on every card, so you can see whether it\u2019s even.</p>' +
       '<p><button type="button" class="btn primary" data-go="trades/new">Start a trade</button></p></div>') +
       '<p class="caption-line">Prices are TCGplayer market prices at each card\u2019s condition. A trade keeps the prices from the day it was offered.</p>';
   }
@@ -229,8 +254,9 @@
     api("GET", "/api/trades/" + id).then(function (t) { if (detail.id !== id) return; detail.data = t; detail.err = ""; renderDetail(); })
       .catch(function (e) { if (detail.id !== id) return; detail.err = e.status === 404 ? "This trade isn\u2019t yours, or it doesn\u2019t exist." : e.message; renderDetail(); });
   }
-  function lineHTML(l) {
-    return '<div class="tr-line"><span class="tr-limg vslot own' + VB.pcCls(l.images) + '">' + img(l) + "</span>" +
+  function lineHTML(l, i, side) {   // the picture is a button: it inspects the card
+    return '<div class="tr-line"><button type="button" class="tr-limg vslot own' + VB.pcCls(l.images) + '" data-linsp="' + side + ":" + i + '" aria-label="Inspect ' + esc(l.name) + '" title="Inspect">' +
+      img(l) + '<span class="insp sm" aria-hidden="true">' + '<svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg></span></button>' +
       '<div class="tr-lt"><b>' + (l.count > 1 ? l.count + "\u00d7 " : "") + esc(l.name) + (l.variant ? ' <span class="var">\u00b7 ' + esc(l.variant) + "</span>" : "") + "</b>" +
       "<span>" + esc(l.setName) + (l.number ? " #" + esc(l.number) : "") + (l.rarity ? " \u00b7 " + esc(l.rarity) : "") + "</span></div>" +
       '<div class="tr-lp"><b>' + money(lineCents(l)) + "</b><span>" + esc(wearText(l)) + (l.count > 1 ? " \u00b7 " + money(l.unitCents) + " each" : "") + "</span></div></div>";
@@ -278,10 +304,10 @@
       (detail.msg ? '<p class="vb-err" role="alert">' + esc(detail.msg) + "</p>" : "") +
       (handing ? act : "") +
       (t.note ? '<p class="tr-quote"><span>' + (t.noteByYou ? "Your note" : esc(t.friend.name) + "\u2019s note") + "</span>\u201c" + esc(t.note) + "\u201d</p>" : "") +
-      '<section class="tr-totals"><div><span>You give</span><b>' + money(t.giveCents) + '</b></div><div class="tr-bar" aria-hidden="true"><i style="width:' + (total ? 100 * t.giveCents / total : 50) + '%"></i><i style="width:' + (total ? 100 * t.getCents / total : 50) + '%"></i></div>' +
+      '<section class="tr-totals"><div><span>You give</span><b>' + money(t.giveCents) + '</b></div>' + bar(t.giveCents, t.getCents, f) + '' +
       '<div><span>You get</span><b>' + money(t.getCents) + '</b></div><p><b class="tr-fair ' + f.cls + '">' + esc(f.label) + "</b> " + esc(f.text) + "</p></section>" +
-      '<div class="tr-lines"><section class="tr-box"><h2>You give ' + esc(t.friend.name) + "<span>" + money(t.giveCents) + "</span></h2>" + (t.youGive.length ? t.youGive.map(lineHTML).join("") : '<p class="muted">Nothing</p>') + "</section>" +
-      '<section class="tr-box"><h2>' + esc(t.friend.name) + " gives you<span>" + money(t.getCents) + "</span></h2>" + (t.youGet.length ? t.youGet.map(lineHTML).join("") : '<p class="muted">Nothing</p>') + "</section></div>" +
+      '<div class="tr-lines"><section class="tr-box"><h2>You give ' + esc(t.friend.name) + "<span>" + money(t.giveCents) + "</span></h2>" + (t.youGive.length ? t.youGive.map(function (l, i) { return lineHTML(l, i, "give"); }).join("") : '<p class="muted">Nothing</p>') + "</section>" +
+      '<section class="tr-box"><h2>' + esc(t.friend.name) + " gives you<span>" + money(t.getCents) + "</span></h2>" + (t.youGet.length ? t.youGet.map(function (l, i) { return lineHTML(l, i, "get"); }).join("") : '<p class="muted">Nothing</p>') + "</section></div>" +
       (handing ? "" : act) + '<p class="caption-line">Prices from ' + esc(ago(t.createdAt)) + ", when this was offered: TCGplayer market at each card\u2019s condition. Each card keeps its condition and grade when it moves.</p>";
   }
   function act(action) {
@@ -301,51 +327,27 @@
     });
   }
 
-  // ---- the builder: your binders next to theirs, as binder pages or a list ----
-  var setPos = {};
+  // ---- the builder: your cards next to a friend's shared cards, each a list ----
+  // Each side filters by set (a picker like Add cards': the sets on that side, newest first, with how much of each you own)
+  // and by name, and sorts by price, set and number, or name. The friend's side also picks which shared binder to list.
+  var SEARCH_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>';
   function mineItem(e) {
     var s = VB.setsByKey[e.console];
     return { key: e.key, name: e.name, setName: s ? s.name : String(e.console || "").replace(/^Pokemon /, ""), number: e.number, variant: e.variant,
       rarity: (e.match && e.match.rarity) || "", grade: e.grade, graded: e.graded, wear: e.graded ? "" : (e.price && e.price.cond) || "NM",
-      images: e.images || [], unitCents: e.unitCents || 0, qty: e.qty || 1, cardId: (e.match && e.match.id) || "", console: e.console };
+      images: e.images || [], unitCents: e.unitCents || 0, qty: e.qty || 1, cardId: (e.match && e.match.id) || "", setId: (e.match && e.match.set) || "" };
   }
   function theirItem(c) {
     return { key: c.key, name: c.name, setName: c.setName, number: c.number, variant: c.variant, rarity: c.rarity, grade: c.grade, graded: c.graded,
-      wear: c.graded ? "" : (c.price && c.price.cond) || "NM", images: c.images || [], unitCents: c.unitCents || 0, qty: c.qty || 1, cardId: c.cardId || "" };
+      wear: c.graded ? "" : (c.price && c.price.cond) || "NM", images: c.images || [], unitCents: c.unitCents || 0, qty: c.qty || 1, cardId: c.cardId || "", setId: c.setId || "" };
   }
   function lineItem(l, qty) { return Object.assign({}, l, { qty: Math.max(qty || 1, l.count || 1) }); }
   var byNum = function (a, b) { var x = VB.numKey(a.number), y = VB.numKey(b.number); return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] - y[1]; };
-  function myOptions() {
-    setPos = {}; D.sets.forEach(function (s, i) { setPos[s.key] = i; });
-    var have = {}; D.entries.forEach(function (e) { have[e.console] = (have[e.console] || 0) + 1; });
-    var out = [{ id: "all", name: "All cards", n: D.entries.length }];
-    D.sets.forEach(function (s) { if (have[s.key]) out.push({ id: "set:" + s.key, name: s.name, n: have[s.key] }); });
-    var my = VB.binders ? VB.binders.store().binders : [];
-    my.forEach(function (b) { out.push({ id: "my:" + b.id, name: b.name, n: null, my: b }); });
-    return out;
-  }
-  // A binder's pages of items (null = an empty pocket) and its layout.
-  function myPages(id) {
-    var items, opt = myOptions().filter(function (o) { return o.id === id; })[0] || { id: "all" };
-    if (opt.my) {
-      var pages = opt.my.pages.map(function (pg) { return pg.map(function (x) { var i = x && x.k ? VB.binders.entryIndex(x.k) : null; return i != null && D.entries[i] ? mineItem(D.entries[i]) : null; }); });
-      return { layout: opt.my.layout === 4 ? 4 : 3, pages: pages.length ? pages : [[]] };
-    }
-    items = D.entries.filter(function (e) { return opt.id === "all" || "set:" + e.console === opt.id; }).map(mineItem);
-    items.sort(function (a, b) { return (setPos[a.console] - setPos[b.console]) || byNum(a, b) || (b.unitCents - a.unitCents); });
-    return { layout: 4, pages: VB.chunkPages(items, 16, null) };
-  }
-  function theirPages(data) {
-    if (!data) return { layout: 3, pages: [[]] };
-    var b = data.binder;
-    return { layout: b.layout === 4 ? 4 : 3, pages: (b.pages || []).map(function (pg) { return pg.map(function (s) { return s && s.card ? theirItem(Object.assign({ key: s.card.key || s.k }, s.card)) : null; }); }) };
-  }
+  function dexIndex() { var o = {}; (D.dexSets || []).forEach(function (s, i) { o[s.id] = { i: i, s: s }; }); return o; }   // newest first
   function newBuilder(friend, counterOf) {
-    var mine = myOptions();   // All cards first: your best cards could be in any set
-    return { friend: friend, counterOf: counterOf, give: {}, get: {}, note: "", sent: false, busy: false, msg: "", view: B ? B.view : "binder", phone: "theirs",
+    return { friend: friend, counterOf: counterOf, give: {}, get: {}, note: "", busy: false, msg: "", phone: "theirs", pop: null, popQ: "",
       known: { mine: {}, theirs: {} },
-      sides: { mine: { binder: mine[0].id, at: 0, q: "", sort: "price_desc" },
-        theirs: { binders: null, binder: null, data: null, at: 0, q: "", sort: "price_desc", err: "", loading: false } } };
+      sides: { mine: { set: "", q: "", sort: "price_desc" }, theirs: { binders: null, binder: null, data: null, set: "", q: "", sort: "price_desc", err: "", loading: false } } };
   }
   function startBuilder(oid, counterOf, done) {
     B = newBuilder({ ownerId: oid, name: "your friend" }, counterOf);
@@ -357,7 +359,7 @@
       B.friend.name = p.name;
       var th = B.sides.theirs;
       th.binders = (r[1].binders || []).filter(function (b) { return b.ownerId === oid && !b.isWishlist; });
-      th.binder = th.binders[0] ? th.binders[0].id : null;
+      th.binder = th.binders[0] ? th.binders[0].id : null;   // All cards first, when they share it
       if (done) done();
       renderBuilder();
       if (th.binder) loadTheirs();
@@ -377,75 +379,95 @@
   }
   function loadTheirs() {
     var th = B.sides.theirs, oid = B.friend.ownerId, bid = th.binder;
-    th.loading = true; th.err = ""; th.data = null; th.at = 0; renderBuilder();
+    th.loading = true; th.err = ""; th.data = null; renderBuilder();
     api("GET", "/api/trades/binders/" + encodeURIComponent(oid) + "/" + encodeURIComponent(bid)).then(function (d) {
       if (!B || B.friend.ownerId !== oid || th.binder !== bid) return;
       th.data = d; th.loading = false;
-      theirPages(d).pages.forEach(function (pg) { pg.forEach(function (it) { if (it) { var k = B.known.theirs[it.key]; B.known.theirs[it.key] = k ? Object.assign(k, { qty: it.qty, unitCents: k.unitCents }) : it; } }); });
+      sideItems("theirs").forEach(function (it) { var k = B.known.theirs[it.key]; if (k) k.qty = it.qty; });
       renderBuilder();
     }).catch(function (e) { if (B && th.binder === bid) { th.loading = false; th.err = cap(e.message); renderBuilder(); } });
   }
+  // Every card on a side (once each), before the set and search filters.
+  function sideItems(side) {
+    var items = [];
+    if (side === "mine") items = D.entries.map(mineItem);
+    else {
+      var data = B.sides.theirs.data, seen = {};
+      ((data && data.binder.pages) || []).forEach(function (pg) {
+        pg.forEach(function (sl) { if (sl && sl.card) { var it = theirItem(Object.assign({ key: sl.card.key || sl.k }, sl.card)); if (!seen[it.key]) { seen[it.key] = 1; items.push(it); } } });
+      });
+    }
+    items.forEach(function (it) { if (!B.known[side][it.key]) B.known[side][it.key] = it; });
+    return items;
+  }
   var hay = function (it) { return [it.name, it.setName, "#" + it.number, it.number, it.rarity, it.variant].join(" ").toLowerCase(); };
-  function sidePages(side) {
-    var sd = B.sides[side], src = side === "mine" ? myPages(sd.binder) : theirPages(sd.data), q = sd.q.trim().toLowerCase();
-    var all = [].concat.apply([], src.pages).filter(Boolean);
-    all.forEach(function (it) { if (!B.known[side][it.key]) B.known[side][it.key] = it; });
-    if (!q) return { layout: src.layout, pages: src.pages, items: all };
-    var hit = all.filter(function (it) { return hay(it).indexOf(q) >= 0; });
-    return { layout: src.layout, pages: VB.chunkPages(hit, src.layout * src.layout, null), items: hit };
+  function shownItems(side) {
+    var sd = B.sides[side], q = sd.q.trim().toLowerCase();
+    return sideItems(side).filter(function (it) { return (!sd.set || it.setId === sd.set) && (!q || hay(it).indexOf(q) >= 0); });
   }
   var SORTS = [["price_desc", "Price: high to low"], ["price_asc", "Price: low to high"], ["number", "Set and number"], ["name", "Name"]];
   function sorted(items, how) {
-    var out = items.slice();
+    var dex = dexIndex(), at = function (it) { return dex[it.setId] ? dex[it.setId].i : 1e6; }, out = items.slice();
     out.sort(how === "price_asc" ? function (a, b) { return a.unitCents - b.unitCents || byNum(a, b); }
-      : how === "number" ? function (a, b) { return (setPos[a.console] || 0) - (setPos[b.console] || 0) || a.setName.localeCompare(b.setName) || byNum(a, b); }
+      : how === "number" ? function (a, b) { return at(a) - at(b) || a.setName.localeCompare(b.setName) || byNum(a, b); }
       : how === "name" ? function (a, b) { return a.name.localeCompare(b.name) || b.unitCents - a.unitCents; }
       : function (a, b) { return b.unitCents - a.unitCents || byNum(a, b); });
     return out;
   }
-  function pocket(side, it) {
-    if (!it) return '<div class="vslot empty"></div>';
-    var on = !!B[side === "mine" ? "give" : "get"][it.key], wish = side === "theirs" && VB.wishlist && it.cardId && VB.wishlist.has(it.cardId);
-    var label = it.name + ", " + it.setName + " #" + it.number + ", " + wearText(it) + ", " + money(it.unitCents) + (wish ? ", on your Wishlist" : "") + (on ? ", in the trade" : "");
-    return '<button type="button" class="vslot own tr-pk' + (on ? " sel" : "") + VB.pcCls(it.images) + '" data-pick="' + side + '" data-key="' + esc(it.key) + '" aria-pressed="' + on + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' +
-      img(it) + '<span class="vprice">' + money(it.unitCents) + "</span>" + (it.qty > 1 ? '<span class="vqty">\u00d7' + it.qty + "</span>" : "") +
-      (wish ? '<span class="tr-heart" aria-hidden="true">' + VB.wishlist.heartSvg(true) + "</span>" : "") + (on ? '<span class="tr-in">In trade</span>' : "") + "</button>";
+  // The sets on a side, newest first, each with how much of it you own (as Add cards' picker shows it).
+  function setOptions(side) {
+    var by = {}, names = {}, dex = dexIndex(), owned = D.ownedDex || {};
+    sideItems(side).forEach(function (it) { if (it.setId) { by[it.setId] = (by[it.setId] || 0) + 1; names[it.setId] = it.setName; } });
+    return Object.keys(by).map(function (id) {
+      var d = dex[id], tot = d ? (d.s.official || d.s.total || 0) : 0;
+      return { id: id, name: d ? d.s.name : names[id], n: by[id], have: Object.keys(owned[id] || {}).length, total: tot, order: d ? d.i : 1e6 };
+    }).sort(function (a, b) { return a.order - b.order || a.name.localeCompare(b.name); });
+  }
+  function setPicker(side) {
+    var sd = B.sides[side], opts = setOptions(side), cur = opts.filter(function (o) { return o.id === sd.set; })[0];
+    var html = '<div class="ac-setwrap tr-setwrap"><button type="button" class="ac-pill" data-tset="' + side + '" aria-haspopup="dialog" aria-expanded="' + (B.pop === side) + '">' +
+      '<span>Set</span><b>' + esc(cur ? cur.name : "Any set") + '</b><span aria-hidden="true">\u25be</span></button>';
+    if (B.pop === side) {
+      var f = B.popQ.trim().toLowerCase(), list = opts.filter(function (o) { return !f || (o.name + " " + o.id).toLowerCase().indexOf(f) >= 0; });
+      html += '<div class="ac-pop" role="dialog" aria-label="Choose a set"><label class="ac-pop-q">' + SEARCH_SVG +
+        '<input id="trSetQ" type="search" placeholder="Find a set" aria-label="Find a set" autocomplete="off" value="' + esc(B.popQ) + '"></label>' +
+        '<div class="ac-pop-list" role="listbox" aria-label="Sets">' +
+        (f ? "" : '<button type="button" role="option" data-tsetpick="' + side + '" data-id="" aria-selected="' + !sd.set + '"><span class="n">Any set</span><span class="m">' + plural(sideItems(side).length, "card") + "</span></button>") +
+        (list.length ? '<div class="ac-pop-h">' + (side === "mine" ? "Your sets" : esc(B.friend.name) + "\u2019s sets") + " \u00b7 newest first</div>" + list.map(function (o) {
+          return '<button type="button" role="option" data-tsetpick="' + side + '" data-id="' + esc(o.id) + '" aria-selected="' + (sd.set === o.id) + '"><span class="n">' + esc(o.name) + "</span>" +
+            '<span class="m">' + (side === "theirs" ? esc(B.friend.name) + " has " + o.n + " \u00b7 " : "") + "you own " + o.have + (o.total ? " of " + o.total : "") + "</span>" +
+            '<span class="bar" aria-hidden="true"><i style="width:' + (o.total ? Math.min(100, Math.round(100 * o.have / o.total)) : 0) + '%"></i></span></button>';
+        }).join("") : '<p class="ac-pop-none">No set matches \u201c' + esc(B.popQ) + "\u201d.</p>") + "</div></div>";
+    }
+    return html + "</div>";
   }
   function tile(side, it) {
     var on = !!B[side === "mine" ? "give" : "get"][it.key], wish = side === "theirs" && VB.wishlist && it.cardId && VB.wishlist.has(it.cardId);
-    return '<button type="button" class="tr-tile' + (on ? " sel" : "") + '" data-pick="' + side + '" data-key="' + esc(it.key) + '" aria-pressed="' + on + '">' +
+    var label = it.name + ", " + it.setName + " #" + it.number + ", " + wearText(it) + ", " + money(it.unitCents) + (wish ? ", on your Wishlist" : "") + (on ? ", in the trade" : "");
+    return '<div class="tr-tile' + (on ? " sel" : "") + '"><button type="button" class="tr-tbtn" data-pick="' + side + '" data-key="' + esc(it.key) + '" aria-pressed="' + on + '" aria-label="' + esc(label) + '">' +
       '<span class="tr-timg' + VB.pcCls(it.images) + '">' + img(it) + '<span class="vprice">' + money(it.unitCents) + "</span>" + (it.qty > 1 ? '<span class="vqty">\u00d7' + it.qty + "</span>" : "") +
-      (wish ? '<span class="tr-heart" aria-hidden="true">' + VB.wishlist.heartSvg(true) + "</span>" : "") + (on ? '<span class="tr-in">In trade</span>' : "") + "</span>" +
-      '<b class="tr-tn">' + esc(it.name) + '</b><span class="tr-ts">' + esc(it.setName) + " #" + esc(it.number) + " \u00b7 " + esc(it.graded ? it.grade : it.wear) + "</span></button>";
+      (wish ? '<span class="tr-heart" title="On your Wishlist">' + VB.wishlist.heartSvg(true) + "</span>" : "") + (on ? '<span class="tr-in">In trade</span>' : "") + "</span>" +
+      '<b class="tr-tn">' + esc(it.name) + '</b><span class="tr-ts">' + esc(it.setName) + " #" + esc(it.number) + " \u00b7 " + esc(it.graded ? it.grade : it.wear) + "</span></button>" +
+      VB.inspectBtn('data-tinsp="' + side + '" data-key="' + esc(it.key) + '"', it.name) + "</div>";
   }
   function panel(side) {
-    var sd = B.sides[side], mine = side === "mine", title = mine ? "Your cards" : B.friend.name + "\u2019s cards", body = "", color;
-    var opts = mine ? myOptions() : (sd.binders || []).map(function (b) { return { id: b.id, name: b.name, n: b.cardCount }; });
-    var select = opts.length ? '<label class="selpill"><span>Binder</span><select data-binder="' + side + '">' + opts.map(function (o) {
-      return '<option value="' + esc(o.id) + '"' + (o.id === sd.binder ? " selected" : "") + ">" + esc(o.name + (o.n != null ? " (" + o.n + ")" : "")) + "</option>";
-    }).join("") + "</select></label>" : "";
-    if (!mine && !sd.binders) body = '<p class="muted">Loading ' + esc(B.friend.name) + "\u2019s binders\u2026</p>";
-    else if (!mine && !sd.binders.length) body = '<div class="tr-empty"><b>' + esc(B.friend.name) + ' hasn\u2019t shared any binders yet.</b><span>You can still offer cards from your binders; ask them to share a binder (or All cards) so you can pick theirs.</span></div>';
-    else if (!mine && sd.loading) body = '<p class="muted">Loading binder\u2026</p>';
+    var sd = B.sides[side], mine = side === "mine", title = mine ? "Your cards" : B.friend.name + "\u2019s cards", body = "";
+    var binders = mine ? [] : (sd.binders || []);
+    var select = binders.length > 1 ? '<label class="selpill"><span>Binder</span><select data-binder="' + side + '">' + binders.map(function (b) {
+      return '<option value="' + esc(b.id) + '"' + (b.id === sd.binder ? " selected" : "") + ">" + esc(b.name + " (" + b.cardCount + ")") + "</option>";
+    }).join("") + "</select></label>" : binders.length === 1 ? '<span class="muted">From ' + esc(binders[0].name) + "</span>" : "";
+    if (!mine && !sd.binders) body = '<p class="muted">Loading ' + esc(B.friend.name) + "\u2019s cards\u2026</p>";
+    else if (!mine && !sd.binders.length) body = '<div class="tr-empty"><b>' + esc(B.friend.name) + ' hasn\u2019t shared any binders yet.</b><span>You can still offer cards from your side; ask them to share a binder (or All cards) so you can pick theirs.</span></div>';
+    else if (!mine && sd.loading) body = '<p class="muted">Loading cards\u2026</p>';
     else if (!mine && sd.err) body = '<p class="vb-err" role="alert">' + esc(sd.err) + "</p>";
     else {
-      var pp = sidePages(side);
-      color = mine ? (sd.binder.indexOf("set:") === 0 ? VB.colorFor(sd.binder.slice(4)) : sd.binder === "all" ? "#16181D" : VB.colorFor(sd.binder.slice(3))) : VB.colorFor(B.friend.ownerId + ":" + sd.binder);
-      if (!pp.items.length) body = '<p class="empty-msg">' + (sd.q ? "No cards match \u201c" + esc(sd.q) + "\u201d." : "This binder is empty.") + "</p>";
-      else if (B.view === "binder") {
-        var n = pp.pages.length; sd.at = Math.max(0, Math.min(sd.at, n - 1));
-        body = '<div class="binder3d single tr-binder" style="--bc:' + color + '"><div class="bpage"><div class="bgrid c' + pp.layout + '">' +
-          (pp.pages[sd.at] || []).map(function (it) { return pocket(side, it); }).join("") + '</div><span class="pno">' + (sd.at + 1) + "</span></div></div>" +
-          '<div class="pager"><button type="button" class="pgb prev" data-tpg="' + side + ':-1" aria-label="Previous page"' + (sd.at ? "" : " disabled") + ">\u2039</button>" +
-          '<span class="pgl">Page ' + (sd.at + 1) + " of " + n + '</span><span class="tr-track" aria-hidden="true"><i style="width:' + (n > 1 ? sd.at / (n - 1) * 100 : 100) + '%"></i></span>' +
-          '<button type="button" class="pgb next" data-tpg="' + side + ':1" aria-label="Next page"' + (sd.at < n - 1 ? "" : " disabled") + ">\u203a</button></div>";
-      } else {
-        body = '<div class="tr-grid">' + sorted(pp.items, sd.sort).map(function (it) { return tile(side, it); }).join("") + "</div>";
-      }
+      var items = shownItems(side);
+      body = items.length ? '<div class="tr-grid">' + sorted(items, sd.sort).map(function (it) { return tile(side, it); }).join("") + "</div>"
+        : '<p class="empty-msg">' + (sd.q ? "No cards match \u201c" + esc(sd.q) + "\u201d" + (sd.set ? " in this set" : "") + "." : sd.set ? "No cards in this set." : "No cards here yet.") + "</p>";
     }
     return '<section class="tr-panel" data-side="' + side + '" aria-label="' + esc(title) + '"><div class="tr-ph"><h2>' + esc(title) + "</h2>" + select + "</div>" +
-      '<div class="tr-tools">' + VB.searchPill("trQ-" + side, mine ? "Find one of your cards" : "Find one of " + B.friend.name + "\u2019s cards", sd.q) +
-      (B.view === "list" ? '<label class="selpill"><span>Sort</span><select data-sort="' + side + '">' + SORTS.map(function (s) { return '<option value="' + s[0] + '"' + (s[0] === sd.sort ? " selected" : "") + ">" + s[1] + "</option>"; }).join("") + "</select></label>" : "") +
+      '<div class="tr-tools">' + setPicker(side) + VB.searchPill("trQ-" + side, mine ? "Find one of your cards" : "Find one of " + B.friend.name + "\u2019s cards", sd.q) +
+      '<label class="selpill"><span>Sort</span><select data-sort="' + side + '">' + SORTS.map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === sd.sort ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>" +
       "</div>" + body + "</section>";
   }
   function trayLines(side) {
@@ -457,7 +479,7 @@
     return '<section class="tr-tray" aria-label="' + esc(label) + '"><div class="tr-trh"><h2>' + esc(label) + "</h2><b>" + money(c) + "</b>" +
       '<span class="muted">' + plural(lines.reduce(function (a, l) { return a + l.count; }, 0), "card") + "</span></div>" +
       (lines.length ? '<div class="tr-tcards">' + lines.map(function (l) {
-        return '<div class="tr-tc"><span class="tr-tci vslot own' + VB.pcCls(l.images) + '">' + img(l) + '</span><b>' + esc(l.name) + "</b><span>#" + esc(l.number) + " \u00b7 " + money(l.unitCents) + "</span>" +
+        return '<div class="tr-tc"><span class="tr-tci vslot own' + VB.pcCls(l.images) + '">' + img(l) + VB.inspectBtn('data-tinsp="' + side + '" data-key="' + esc(l.key) + '"', l.name, true) + '</span><b>' + esc(l.name) + "</b><span>#" + esc(l.number) + " \u00b7 " + money(l.unitCents) + "</span>" +
           (l.qty > 1 ? '<span class="tr-step"><button type="button" data-cnt="' + side + '" data-key="' + esc(l.key) + '" data-d="-1" aria-label="One fewer ' + esc(l.name) + '"' + (l.count > 1 ? "" : " disabled") + ">\u2212</button><b>" + l.count + "</b>" +
             '<button type="button" data-cnt="' + side + '" data-key="' + esc(l.key) + '" data-d="1" aria-label="One more ' + esc(l.name) + '"' + (l.count < l.qty ? "" : " disabled") + ">+</button></span>" : "") +
           '<button type="button" class="tr-x" data-pick="' + side + '" data-key="' + esc(l.key) + '" aria-label="Take ' + esc(l.name) + ' out">\u00d7</button></div>';
@@ -468,29 +490,29 @@
     var give = trayLines("mine"), get = trayLines("theirs"), g = give.reduce(function (a, l) { return a + lineCents(l); }, 0), r = get.reduce(function (a, l) { return a + lineCents(l); }, 0);
     var f = fair(g, r, B.friend.name), empty = !give.length && !get.length, n = function (l) { return l.reduce(function (a, x) { return a + x.count; }, 0); };
     var send = B.counterOf ? "Send changed offer" : "Send offer";
-    var focus = document.activeElement && view.contains(document.activeElement) ? document.activeElement.id : null;
-    var caret = focus && document.activeElement.selectionStart;
+    var a = document.activeElement, focus = a && view.contains(a) ? a.id : null, caret = focus && a.selectionStart;
+    var scrollY = window.scrollY, popScroll = (view.querySelector(".tr-setwrap .ac-pop-list") || {}).scrollTop || 0;
     view.innerHTML = '<nav class="crumb"><a href="#trades" data-go="trades">Trades</a><span>/</span><b>' + (B.counterOf ? "Change offer" : "New trade") + "</b></nav>" +
       '<div class="phead"><div><h1 class="title">Trade with ' + esc(B.friend.name) + '</h1><p class="subl">' + (B.counterOf ? "Change the cards on either side and send it back. " : "") +
-      "Pick cards from your binders and " + esc(B.friend.name) + "\u2019s shared binders. Nothing moves until you both mark your side handed over.</p></div></div>" +
+      "Pick from your cards and " + esc(B.friend.name) + "\u2019s shared cards. Nothing moves until you both mark your side handed over.</p></div></div>" +
       (B.msg ? '<p class="vb-err" role="alert">' + esc(B.msg) + "</p>" : "") +
-      '<div class="tr-top">' + tray("mine", give, "You give", "Pick cards from your binders below.") +
+      '<div class="tr-top">' + tray("mine", give, "You give", "Pick from your cards below.") +
       '<section class="tr-sum" id="trSum" aria-label="Trade summary"><div><span>You give</span><b>' + money(g) + "</b></div><div><span>You get</span><b>" + money(r) + "</b></div>" +
-      '<div class="tr-bar" aria-hidden="true"><i style="width:' + (g + r ? 100 * g / (g + r) : 50) + '%"></i><i style="width:' + (g + r ? 100 * r / (g + r) : 50) + '%"></i></div>' +
+      bar(g, r, f) +
       '<p class="tr-verdict ' + f.cls + '"><b>' + esc(f.label) + "</b><span>" + esc(f.text || "Prices show the gap as you go.") + "</span></p>" +
       '<label class="tr-notel">Note to ' + esc(B.friend.name) + ' (optional)<input id="trNote" maxlength="300" placeholder="e.g. Can meet Saturday at the shop" value="' + esc(B.note) + '"></label>' +
       '<button type="button" class="tr-send" data-send' + (empty || B.busy ? " disabled" : "") + ">" + esc(B.busy ? "Sending\u2026" : send) + "</button>" +
-      '<p class="tr-fine">Prices: TCGplayer market at each card\u2019s condition.</p></section>' +
-      tray("theirs", get, "You get", "Pick cards from " + B.friend.name + "\u2019s binders below.") + "</div>" +
-      '<div class="tr-viewbar"><p class="muted">Click a card to add it to the trade. Click it again to take it out.</p>' +
+      '<p class="tr-fine">Prices: TCGplayer market at each card\u2019s condition. Within 5% either way counts as even.</p></section>' +
+      tray("theirs", get, "You get", "Pick from " + B.friend.name + "\u2019s cards below.") + "</div>" +
+      '<div class="tr-viewbar"><p class="muted">Click a card to add it to the trade, again to take it out. The magnifier shows it up close.</p>' +
       '<div class="tr-who-seg seg" role="group" aria-label="Whose cards"><button type="button" data-tphone="mine" class="' + (B.phone === "mine" ? "on" : "") + '" aria-pressed="' + (B.phone === "mine") + '">Your cards</button>' +
-      '<button type="button" data-tphone="theirs" class="' + (B.phone === "theirs" ? "on" : "") + '" aria-pressed="' + (B.phone === "theirs") + '">' + esc(B.friend.name) + "\u2019s</button></div>" +
-      '<div class="seg tr-viewseg" role="group" aria-label="Show cards as"><button type="button" data-tview="binder" class="' + (B.view === "binder" ? "on" : "") + '" aria-pressed="' + (B.view === "binder") + '">Binder</button>' +
-      '<button type="button" data-tview="list" class="' + (B.view === "list" ? "on" : "") + '" aria-pressed="' + (B.view === "list") + '">List</button></div></div>' +
+      '<button type="button" data-tphone="theirs" class="' + (B.phone === "theirs" ? "on" : "") + '" aria-pressed="' + (B.phone === "theirs") + '">' + esc(B.friend.name) + "\u2019s</button></div></div>" +
       '<div class="tr-sides" data-phone="' + B.phone + '">' + panel("mine") + panel("theirs") + "</div>" +
       '<div class="tr-dock" id="trDock"><span><b>' + n(give) + " for " + n(get) + '</b> \u00b7 <span class="tr-fair ' + f.cls + '">' + esc(f.label) + "</span><br>" + money(g) + " \u2194 " + money(r) + "</span>" +
       '<button type="button" class="tr-send" data-send' + (empty || B.busy ? " disabled" : "") + ">" + esc(B.busy ? "Sending\u2026" : B.counterOf ? "Send back" : "Send offer") + "</button></div>";
-    if (focus && $id(focus)) { var el = $id(focus); el.focus(); try { if (caret != null) el.setSelectionRange(caret, caret); } catch (e) {} }
+    if (focus && $id(focus)) { var el = $id(focus); el.focus({ preventScroll: true }); try { if (caret != null) el.setSelectionRange(caret, caret); } catch (e) {} }
+    var pl = view.querySelector(".tr-setwrap .ac-pop-list"); if (pl) pl.scrollTop = popScroll;
+    if (Math.abs(window.scrollY - scrollY) > 2) window.scrollTo(0, scrollY);
     watchDock();
   }
   var $id = function (id) { return document.getElementById(id); };
@@ -507,9 +529,9 @@
     var lines = function (o) { return Object.keys(o).map(function (k) { return { key: k, count: o[k] }; }); };
     B.busy = true; B.msg = ""; renderBuilder();
     api("POST", "/api/trades", { to: B.friend.ownerId, give: lines(B.give), get: lines(B.get), note: B.note, counterOf: B.counterOf || undefined }).then(function (t) {
-      B = null; detail = { id: t.id, data: t, err: "", busy: false, msg: "" };
+      B = null; detail = { id: t.id, data: t, err: "", busy: false, msg: "" }; tab = "active";
       VB.go("trades", t.id);
-      toast("Offer sent to " + t.friend.name + ". It\u2019s under Waiting on them.", null);
+      toast("Offer sent to " + t.friend.name + ". It\u2019s under Active.", null);
       loadList(true);
     }).catch(function (e) { if (B) { B.busy = false; B.msg = cap(e.message); renderBuilder(); window.scrollTo({ top: 0, behavior: "smooth" }); } });
   }
@@ -518,7 +540,25 @@
   view.addEventListener("click", function (ev) {
     var b;
     if ((b = ev.target.closest("[data-tact]"))) { act(b.getAttribute("data-tact")); return; }
+    if ((b = ev.target.closest("[data-ttab]"))) { tab = b.getAttribute("data-ttab"); renderList(); var nb = $id("trTab-" + tab); if (nb) nb.focus(); return; }
+    if ((b = ev.target.closest("[data-linsp]")) && detail.data) {   // a card on a trade's page
+      var lp = b.getAttribute("data-linsp").split(":"), t = detail.data, line = (lp[0] === "give" ? t.youGive : t.youGet)[+lp[1]];
+      if (line) inspectItem(line, lp[0] === "give" ? "You" : t.friend.name, line.count);
+      return;
+    }
     if (!B) return;
+    if ((b = ev.target.closest("[data-tinsp]"))) {
+      var is = b.getAttribute("data-tinsp"), ik = b.getAttribute("data-key"), item = B.known[is][ik];
+      if (item) inspectItem(item, is === "mine" ? "You" : B.friend.name, B[is === "mine" ? "give" : "get"][ik] || 0);
+      return;
+    }
+    if ((b = ev.target.closest("[data-tset]"))) { var ps = b.getAttribute("data-tset"); B.pop = B.pop === ps ? null : ps; B.popQ = ""; renderBuilder(); if (B.pop && $id("trSetQ")) $id("trSetQ").focus(); return; }
+    if ((b = ev.target.closest("[data-tsetpick]"))) {
+      var sp = b.getAttribute("data-tsetpick"); B.sides[sp].set = b.getAttribute("data-id"); B.pop = null; renderBuilder();
+      var pill = view.querySelector('[data-tset="' + sp + '"]'); if (pill) pill.focus({ preventScroll: true });
+      return;
+    }
+    if (B.pop && !ev.target.closest(".tr-setwrap")) { B.pop = null; renderBuilder(); }   // a click elsewhere closes the set picker
     if ((b = ev.target.closest("[data-pick]"))) {
       var side = b.getAttribute("data-pick"), key = b.getAttribute("data-key"), o = B[side === "mine" ? "give" : "get"];
       if (o[key]) delete o[key]; else o[key] = 1;
@@ -529,28 +569,38 @@
       if (o2[k2] && it) o2[k2] = Math.max(1, Math.min(it.qty || 1, o2[k2] + +b.getAttribute("data-d")));
       renderBuilder(); return;
     }
-    if ((b = ev.target.closest("[data-tpg]"))) {
-      var p = b.getAttribute("data-tpg").split(":"); B.sides[p[0]].at += +p[1]; renderBuilder(); return;
-    }
-    // (not data-view / data-phone: app.js puts data-view on <html>, and closest() would find it from any click)
-    if ((b = ev.target.closest("button[data-tview]"))) { B.view = b.getAttribute("data-tview"); renderBuilder(); return; }
+    // (not data-phone: app.js puts data-view on <html>, and closest() on a plain data-* name can find the page itself)
     if ((b = ev.target.closest("button[data-tphone]"))) { B.phone = b.getAttribute("data-tphone"); renderBuilder(); return; }
     if (ev.target.closest("[data-send]")) { sendOffer(); return; }
+  });
+  view.addEventListener("keydown", function (ev) {
+    if (ev.target.getAttribute && ev.target.getAttribute("role") === "tab" && (ev.key === "ArrowRight" || ev.key === "ArrowLeft")) {   // tabs: arrow keys move between them
+      var i = TABS.map(function (x) { return x[0]; }).indexOf(tab); tab = TABS[(i + (ev.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length][0];
+      renderList(); var nb = $id("trTab-" + tab); if (nb) nb.focus(); ev.preventDefault(); return;
+    }
+    if (!B || !B.pop) return;
+    if (ev.key === "Escape") { ev.stopPropagation(); var ps = B.pop; B.pop = null; renderBuilder(); var pill = view.querySelector('[data-tset="' + ps + '"]'); if (pill) pill.focus(); return; }
+    if (ev.key === "Enter" && ev.target.id === "trSetQ") { ev.preventDefault(); var first = view.querySelector(".tr-setwrap [data-tsetpick]"); if (first) first.click(); }
   });
   view.addEventListener("change", function (ev) {
     if (!B) return;
     var t = ev.target, side;
     if ((side = t.getAttribute("data-binder"))) {
-      var sd = B.sides[side]; sd.binder = t.value; sd.at = 0; sd.q = "";
-      if (side === "theirs") loadTheirs(); else renderBuilder();
+      var sd = B.sides[side]; sd.binder = t.value; sd.set = ""; sd.q = "";
+      loadTheirs();
     } else if ((side = t.getAttribute("data-sort"))) { B.sides[side].sort = t.value; renderBuilder(); }
   });
   view.addEventListener("input", function (ev) {
     if (!B) return;
     var t = ev.target;
     if (t.id === "trNote") { B.note = t.value; return; }
+    if (t.id === "trSetQ") { B.popQ = t.value; renderBuilder(); return; }
     var m = /^trQ-(mine|theirs)$/.exec(t.id || "");
-    if (m) { B.sides[m[1]].q = t.value; B.sides[m[1]].at = 0; renderBuilder(); }
+    if (m) { B.sides[m[1]].q = t.value; renderBuilder(); }
+  });
+  document.addEventListener("click", function (ev) {   // outside the Trades view: close an open set picker
+    // (a click inside that redrew the builder leaves its target detached: not "outside")
+    if (B && B.pop && document.contains(ev.target) && !view.contains(ev.target)) { B.pop = null; renderBuilder(); }
   });
 
   // ---- start ----
