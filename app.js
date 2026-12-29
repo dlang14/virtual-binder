@@ -380,6 +380,37 @@
         : "Couldn't reach TCGdex for a price just now. Try again later.";
     });
   }
+  // ---- inspect any card: its big picture and details in the zoom panel, from anywhere a card shows (VB.inspect) ----
+  // A magnifier button (VB.inspectBtn) sits in the top-left corner of the card's picture: Add cards, Set completion, the
+  // Wishlist, trades. c: { name, variant, set, number, rarity, images: [{img, thumb, source}] or image: url, rows: [[label, value]], note }.
+  var INSPECT_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>';
+  function inspectBtn(attrs, name, small) {
+    return '<button type="button" class="insp' + (small ? " sm" : "") + '" ' + attrs + ' aria-label="Inspect ' + esc(name || "this card") + '" title="Inspect">' + INSPECT_SVG + "</button>";
+  }
+  function bigImg(u) {   // the card database's large picture, where the address says how to ask for it
+    u = String(u || "");
+    if (/\/low\.(webp|png|jpg)$/.test(u)) return u.replace(/\/low\.(webp|png|jpg)$/, "/high.$1");   // TCGdex
+    if (/images\.scrydex\.com\/.*\/small$/.test(u)) return u.replace(/\/small$/, "/large");
+    if (/images\.pokemontcg\.io\/.*\/[^/_]+\.png$/.test(u)) return u.replace(/\.png$/, "_hires.png");
+    return u;
+  }
+  function inspect(c) {
+    var list = [];
+    (c.images && c.images.length ? c.images : c.image ? [{ img: c.image, thumb: c.image, source: "db" }] : []).forEach(function (x) {
+      var u = x.img || x.thumb, big = bigImg(u); if (!u) return;
+      if (big !== u) list.push({ img: big, thumb: x.thumb, source: x.source });   // falls back to the smaller one if the big one fails
+      list.push({ img: u, thumb: x.thumb, source: x.source });
+    });
+    zoomWishItem = null; openDex = null;
+    setZoomImg(list, c.art || null);
+    var meta = [c.set, c.number ? "#" + c.number : "", c.rarity].filter(Boolean).join(" · ");
+    var rows = (c.rows || []).filter(function (r) { return r && r[1] != null && r[1] !== ""; });
+    $("zoomInfo").innerHTML = "<h3>" + esc(c.name) + (c.variant ? ' <span class="var">· ' + esc(c.variant) + "</span>" : "") + "</h3>" + (meta ? "<div>" + esc(meta) + "</div>" : "") +
+      (rows.length ? "<dl>" + rows.map(function (r) { return "<dt>" + esc(r[0]) + "</dt><dd>" + esc(r[1]) + "</dd>"; }).join("") + "</dl>" : "") +
+      (c.note ? '<div class="hint">' + esc(c.note) + "</div>" : "");
+    $("zoom").hidden = false;
+    var x = document.querySelector("#zoom .zoom-x"); if (x) x.focus({ preventScroll: true });
+  }
   function missingDexPopup(k) {
     zoomWishItem = null;
     setZoomImg([], k.art);
@@ -888,7 +919,7 @@
     pockets: pockets, pocketByKey: byKey, colorFor: colorFor, REGION_COLORS: REGION_COLORS, setSummary: setSummary, allSummary: allSummary, dexSummaries: dexSummaries, regionTiles: regionTiles, totalGot: totalGot,
     dexFace: function (d) { var k = DEX[d - 1]; return k && k.cards.length ? resolve(k).idx : null; }, dexJump: dexJump, pad3: pad3,
     openBinder: openBinder, searchPill: searchPill, spreadHTML: spreadHTML, chunkPages: chunkPages, bindPager: bindPager, clampAt: clampAt, perSpread: perSpread,
-    lineChart: lineChart, fmtDate: fmtDate,
+    lineChart: lineChart, fmtDate: fmtDate, inspect: inspect, inspectBtn: inspectBtn, bigImg: bigImg,
     registerTab: function (tab, viewId, show, hash) { VIEWS[tab] = [viewId]; EXT[tab] = { show: show, hash: hash || tab }; }
   };
 

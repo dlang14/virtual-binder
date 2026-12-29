@@ -12,7 +12,7 @@
   var WEAR = {}; CONDS.forEach(function (c) { WEAR[c[0]] = c[1]; });
   var POCKET = /tcg pocket/i;
   var PAGE = 24;   // results per page: 6 rows of 4 on a laptop, 12 rows of 2 on a phone; Show more adds as many again   // digital-only cards: left out of search and of the set picker
-  var view = $("addView"), up = false, drawn = null, changes = 0, build = null, timer = null, dest = "collection", pendingQ = "";
+  var view = $("addView"), up = false, drawn = null, changes = 0, build = null, timer = null, pendingQ = "";
   var fresh = "", gen = 0, waiters = [];   // fresh: "" until the build ends, then "loading", "done" or "failed"
   var q = { name: "", setId: "", setName: "", number: "", sort: "newest", rarity: "" };   // the search on screen
   var SORTS = [["newest", "Newest set first"], ["oldest", "Oldest set first"], ["price_desc", "Price: high to low"], ["price_asc", "Price: low to high"]];
@@ -109,10 +109,18 @@
     return '<div class="ac-tile' + (on ? " on" : "") + '"><button type="button" class="ac-card" data-pick="' + esc(c.id) + '" aria-pressed="' + on + '" aria-label="' +
       esc(c.name + ", " + c.set + " #" + c.number + (pr ? ", " + pr : "") + (own ? ", you own " + own : "")) + '">' +
       '<span class="ac-art">' + artHTML(c) + (own ? '<span class="ac-own">Own ×' + own + "</span>" : "") + (pr ? '<span class="ac-pr">' + esc(pr) + "</span>" : "") + "</span>" +
-      '<span class="ac-n">' + esc(c.name) + '</span><span class="ac-m">' + esc(c.set + " · #" + c.number) + "</span></button>" + heartHTML(c) + "</div>";
+      '<span class="ac-n">' + esc(c.name) + '</span><span class="ac-m">' + esc(c.set + " · #" + c.number) + "</span></button>" +
+      VB.inspectBtn('data-insp="' + esc(c.id) + '"', c.name) + heartHTML(c) + "</div>";
+  }
+  // The card large, with what the result knows about it (VB.inspect in app.js)
+  function inspectCard(c) {
+    var pr = c.price, own = ownedQty(c.id);
+    VB.inspect({ name: c.name, set: c.set, number: c.number, rarity: c.rarity && c.rarity !== "None" ? c.rarity : "", image: c.image,
+      rows: [["Market price", pr ? priceText(pr) + " · " + pr.source + ", from TCGdex" : "No price on TCGdex yet"], ["You own", own ? String(own) : ""],
+        ["Printings", (c.printings || []).map(function (p) { return p.label; }).join(", ")]] });
   }
   var SKELETON = '<span class="ac-tile sk" aria-hidden="true"><span class="ac-art"></span><i></i><i></i></span>';
-  function visible() { return hideOwned && dest === "collection" ? shown.filter(function (c) { return !ownedQty(c.id); }) : shown; }
+  function visible() { return hideOwned ? shown.filter(function (c) { return !ownedQty(c.id); }) : shown; }
   function paintResults() {
     var grid = $("addResults"); if (!grid) return;
     var cur = main && main.card(), a = document.activeElement, keep = a && grid.contains(a) ? a.getAttribute("data-pick") : null;
@@ -215,22 +223,18 @@
     return { id: c.id, name: c.name, setId: setOf(c.id), setName: c.set || "", number: c.number || "", image: c.image || "", printing: printing || "", tcgplayerId: c.tcgplayerId || "" };
   }
   function panelHTML(st) {   // (TCGdex gives some cards the rarity "None": left out)
-    var c = st.card, own = ownedQty(c.id), pr = c.price, wishMode = st.dest === "wishlist", W = VB.wishlist, onWish = !!(W && W.has(c.id));
-    var prints = wishMode ? [{ key: "", label: "Any printing" }].concat(c.printings) : c.printings;
-    var acts = wishMode
-      ? '<button type="button" class="ac-add" data-p-wish>' + (onWish ? "On your Wishlist ✓ · remove" : "Add to Wishlist") + "</button>"
-      : '<button type="button" class="ac-add" data-p-add' + (st.busy ? " disabled" : "") + ">" + (st.busy ? "Adding…" : "Add " + st.qty + " to collection") + "</button>" +
+    var c = st.card, own = ownedQty(c.id), pr = c.price, W = VB.wishlist, onWish = !!(W && W.has(c.id)), prints = c.printings;
+    var acts = '<button type="button" class="ac-add" data-p-add' + (st.busy ? " disabled" : "") + ">" + (st.busy ? "Adding…" : "Add " + st.qty + " to collection") + "</button>" +
         (W ? '<button type="button" class="ac-heart" data-p-wish aria-pressed="' + onWish + '" aria-label="' + (onWish ? "Remove from Wishlist" : "Add to Wishlist") + '">' + HEART + "</button>" : "");
-    return '<div class="ac-top"><span class="ac-art" aria-hidden="true">' + artHTML(c) + '</span><div class="ac-ti"><h2>' + esc(c.name) + "</h2><p>" + esc(c.set + " · #" + c.number) + "</p>" +
+    return '<div class="ac-top"><span class="ac-art">' + artHTML(c) + VB.inspectBtn("data-p-insp", c.name, true) + '</span><div class="ac-ti"><h2>' + esc(c.name) + "</h2><p>" + esc(c.set + " · #" + c.number) + "</p>" +
       (c.rarity && c.rarity !== "None" ? '<p class="ac-rar">' + esc(c.rarity) + "</p>" : "") + '</div><button type="button" class="ac-x" data-p-close aria-label="Close">×</button></div>' +
       (pr ? '<div class="ac-price"><b>' + esc(priceText(pr)) + "</b><span>" + esc(pr.source + (pr.currency === "USD" ? "" : " €" + (pr.cents / 100).toFixed(2))) + ", from TCGdex</span></div>"
         : '<p class="ac-rar">TCGdex has no price for this card yet.</p>') +
-      (own ? '<p class="ac-ownnote">You own <b>' + own + "</b>." + (wishMode ? "" : " Adding more stacks with the copies you have.") + "</p>" : "") +
+      (own ? '<p class="ac-ownnote">You own <b>' + own + "</b>. Adding more stacks with the copies you have.</p>" : "") +
       '<div class="ac-f"><span>Printing</span><div class="ac-pills" role="group" aria-label="Printing">' + prints.map(function (p, i) {
         return '<button type="button" data-p-print="' + i + '" aria-pressed="' + (i === st.print) + '">' + esc(p.label) + "</button>";
       }).join("") + "</div></div>" +
-      (wishMode ? '<p class="ac-rar">Wishlist cards are priced as Near Mint, from TCGdex. Adding one doesn\'t change your collection.</p>'
-        : '<div class="ac-f"><span>Condition · ' + esc(WEAR[st.cond]) + '</span><div class="ac-pills ac-conds" role="group" aria-label="Condition">' + CONDS.map(function (k) {
+      ('<div class="ac-f"><span>Condition · ' + esc(WEAR[st.cond]) + '</span><div class="ac-pills ac-conds" role="group" aria-label="Condition">' + CONDS.map(function (k) {
             return '<button type="button" data-p-cond="' + k[0] + '" aria-pressed="' + (k[0] === st.cond) + '" title="' + k[1] + '">' + k[0] + "</button>";
           }).join("") + "</div></div>" +
           '<div class="ac-qty"><span>Quantity</span><div class="ac-step"><button type="button" data-p-qty="-1" aria-label="One fewer"' + (st.qty <= 1 ? " disabled" : "") + ">−</button>" +
@@ -264,8 +268,7 @@
     }
     function wish() {
       var W = VB.wishlist; if (!st || !W) return;
-      var c = st.card, prints = st.dest === "wishlist" ? [{ label: "" }].concat(c.printings) : [];
-      var on = W.toggle(wishItem(c, (prints[st.print] || {}).label));
+      var on = W.toggle(wishItem(st.card, ""));   // any printing, as the tiles' hearts do
       st.msg = on ? "Added to your Wishlist." : "Removed from your Wishlist."; st.err = false; draw();
       if (o.onWish) o.onWish();   // the tile's heart shows it too
     }
@@ -275,6 +278,7 @@
       else if ((b = t.closest("[data-p-cond]"))) { st.cond = b.getAttribute("data-p-cond"); draw(); }
       else if ((b = t.closest("[data-p-qty]"))) { st.qty = Math.max(1, Math.min(999, st.qty + +b.getAttribute("data-p-qty"))); draw(); }
       else if (t.closest("[data-p-close]")) close();
+      else if (t.closest("[data-p-insp]")) inspectCard(st.card);
       else if (t.closest("[data-p-wish]")) wish();
       else if (t.closest("[data-p-add]")) add();
     });
@@ -286,36 +290,21 @@
     });
     draw();
     return {
-      open: function (card, d) {
-        st = { card: card, dest: d, print: 0, cond: "NM", qty: 1, notes: "", msg: "", err: false, busy: false }; draw();
+      open: function (card) {
+        st = { card: card, print: 0, cond: "NM", qty: 1, notes: "", msg: "", err: false, busy: false }; draw();
         var f = host.querySelector("[data-p-print]"); if (f) f.focus({ preventScroll: true });
       },
       close: close,
       card: function () { return st && st.card; },
-      setDest: function (d) { if (st) { st.dest = d; st.print = 0; st.msg = ""; draw(); } },
       refresh: function () { var a = document.activeElement; if (st && !(a && host.contains(a) && a.hasAttribute("data-p-notes"))) draw(); }
     };
   }
 
   // ---- the tab ----
-  function destSubl() {
-    return dest === "wishlist"
-      ? "Search the card database and add cards straight to your Wishlist (assumes NM, no collection rebuild)."
-      : "Find a card, pick how many and in what condition, and it joins your binder.";
-  }
-  function syncDestUI() {
-    var sub = $("addSubl"); if (sub) sub.textContent = destSubl();
-    Array.prototype.forEach.call(view.querySelectorAll("[data-dest]"), function (b) {
-      var on = b.getAttribute("data-dest") === dest;
-      b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
-    });
-    var h = $("acHide"); if (h) h.hidden = dest !== "collection";
-    if (main) main.setDest(dest);
-    paintResults();
-  }
+  var SUBL = "Find a card, pick how many and in what condition, and it joins your binder. Tap a card\u2019s heart to put it on your Wishlist instead.";
   function show() {
     if (drawn !== up) shell();
-    else syncDestUI();
+    else paintResults();
     if (pendingQ && up && $("addForm")) {
       var f = $("addForm");
       f.elements.q.value = pendingQ; f.elements.number.value = ""; pendingQ = "";
@@ -326,10 +315,7 @@
   var SEARCH_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>';
   function shell() {
     drawn = up; closePicker(false);
-    view.innerHTML = '<section class="add"><div class="add-head"><div><h1 class="title">Add cards</h1><p class="subl" id="addSubl">' + esc(destSubl()) + '</p></div>' +
-      '<span class="seg add-dest" role="group" aria-label="Add to">' +
-      '<button type="button" data-dest="collection" class="' + (dest === "collection" ? "on" : "") + '" aria-pressed="' + (dest === "collection") + '">Collection</button>' +
-      '<button type="button" data-dest="wishlist" class="' + (dest === "wishlist" ? "on" : "") + '" aria-pressed="' + (dest === "wishlist") + '">Wishlist</button></span></div>' +
+    view.innerHTML = '<section class="add"><div class="add-head"><div><h1 class="title">Add cards</h1><p class="subl" id="addSubl">' + esc(SUBL) + "</p></div></div>" +
       (up ? '<form id="addForm" class="ac-search" role="search">' +
         '<label class="ac-q">' + SEARCH_ICON + '<input name="q" type="search" placeholder="Card name, e.g. Pikachu" aria-label="Card name" autocomplete="off"></label>' +
         '<div class="ac-setwrap"><button type="button" class="ac-pill" id="acSet" aria-haspopup="dialog" aria-expanded="false"></button></div>' +
@@ -337,7 +323,7 @@
         '<button type="submit" class="ac-go" id="acGo">Search</button>' +
         '<div class="ac-tools"><label class="ac-sort"><span>Sort</span><select name="sort" aria-label="Sort">' + optionsHTML(SORTS) + "</select></label>" +
         '<label class="ac-sort"><span>Rarity</span><select name="rarity" aria-label="Rarity">' + optionsHTML(RARITIES) + "</select></label>" +
-        '<button type="button" class="ac-toggle" id="acHide" aria-pressed="' + hideOwned + '"' + (dest === "collection" ? "" : " hidden") + ">Hide cards I own</button></div></form>" +
+        '<button type="button" class="ac-toggle" id="acHide" aria-pressed="' + hideOwned + '">Hide cards I own</button></div></form>' +
         '<div data-addbanner>' + banner() + "</div>" +
         '<div class="ac-body"><div class="ac-results"><p id="addStatus" class="add-status" role="status"></p><div id="addResults" class="ac-grid"></div><div id="acMore"></div></div>' +
         '<aside class="ac-panel" id="acPanel" aria-label="Add this card"></aside></div><div class="ac-back" id="acBack"></div>'
@@ -366,7 +352,6 @@
     });
     view.addEventListener("click", function (ev) {
       var t = ev.target, b;
-      if ((b = t.closest("[data-dest]"))) { dest = b.getAttribute("data-dest") === "wishlist" ? "wishlist" : "collection"; syncDestUI(); return; }
       if (t.closest("#acSet")) { if (pop) closePicker(true); else openPicker(); return; }
       if ((b = t.closest("[data-set]"))) { chooseSet(b.getAttribute("data-set"), b.getAttribute("data-name")); return; }
       if ((b = t.closest("[data-wish]")) && VB.wishlist) {   // a tile's heart: Wishlist on or off, without opening the card
@@ -378,9 +363,14 @@
         if (main && main.card() && main.card().id === wid) main.refresh();   // the open panel's heart too
         return;
       }
+      if ((b = t.closest("[data-insp]"))) {
+        var iid = b.getAttribute("data-insp"), ic = shown.filter(function (x) { return x.id === iid; })[0];
+        if (ic) inspectCard(ic);
+        return;
+      }
       if ((b = t.closest("[data-pick]")) && main) {
         var id = b.getAttribute("data-pick"), c = shown.filter(function (x) { return x.id === id; })[0];
-        if (c) { main.open(c, dest); paintResults(); }
+        if (c) { main.open(c); paintResults(); }
         return;
       }
       if (t.closest("[data-more]")) { search(shown.length); return; }
@@ -440,7 +430,7 @@
       if (!qa || qa.el !== el) return;
       needFx([c]);
       panel = makePanel(body, { onAdded: function (id, r) { closeQuick(); if (onAdded) onAdded(id, r); }, onClose: closeQuick });
-      panel.open(c, "collection");
+      panel.open(c);
     }).catch(function (e) { if (qa && qa.el === el) body.innerHTML = '<p class="add-status">' + esc(e.message) + "</p>"; });
   }
 
@@ -448,8 +438,8 @@
   function patch(key, body) { return api("PATCH", "/api/collection/entries/" + encodeURIComponent(key), body).then(function (r) { changed(); return r; }); }
   function remove(key) { return api("DELETE", "/api/collection/entries/" + encodeURIComponent(key)).then(function (r) { changed(); return r; }); }
 
+  // "Search & add to wishlist" (a gray slot, a friend's card) opens Add cards searched for the name; its heart does the rest.
   function openAdd(targetDest, prefill) {
-    dest = targetDest === "wishlist" ? "wishlist" : "collection";
     pendingQ = prefill ? String(prefill).trim() : "";
     VB.go("add");
   }

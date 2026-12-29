@@ -351,7 +351,15 @@ button{font-family:inherit}
 .tcard{background:#F7F8F9;border-color:transparent;border-radius:10px}
 .bempty{background:#fff;border-radius:18px;padding:26px}
 .bempty .title{margin-bottom:8px}
-.zoom{background:rgba(22,24,29,.55);backdrop-filter:blur(4px)}
+.zoom{z-index:50;background:rgba(22,24,29,.55);backdrop-filter:blur(4px)}   /* above the Add panel's sheet and the quick-add dialog, so a card inspected from them shows */
+/* Inspect: a magnifier in the top-left corner of a card's picture opens it large with its details (VB.inspect in app.js) */
+.insp{position:absolute;left:14px;top:14px;z-index:2;display:grid;place-items:center;width:30px;height:30px;padding:0;border:0;border-radius:50%;
+  background:rgba(255,255,255,.94);color:var(--ink);box-shadow:0 1px 4px rgba(22,24,29,.3);cursor:zoom-in}
+.insp svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round}
+.insp:hover{background:#fff;color:var(--blue);transform:scale(1.08)}
+.insp:focus-visible{outline:3px solid #fff;outline-offset:1px;box-shadow:0 0 0 5px var(--blue)}
+.insp.sm{left:4px;top:4px;width:22px;height:22px}
+.insp.sm svg{width:12px;height:12px}
 .zoom-card{position:relative;box-sizing:border-box;padding:28px;background:#fff;color:var(--ink);border-radius:20px;box-shadow:0 30px 80px rgba(0,0,0,.35)}
 .zoom-info h3{font:800 24px var(--display);letter-spacing:-.02em;padding-right:44px}   /* clear of the close button */
 /* Close: a tap anywhere also closes the pop-up (app.js), but this is the one people look for */
@@ -494,7 +502,6 @@ html .content > main{padding-left:0;padding-right:0}
 .wthumb-ic{display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:#fff}
 .wthumb-ic svg{width:26px;height:26px}
 .add-head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px}
-.add-dest{flex:none}
 .add-ctl button.wish-on,.btn.wish-on{background:#C2185B;border-color:#C2185B;color:#fff}
 .zact{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 .zact a.btn{text-decoration:none;display:inline-flex;align-items:center}
@@ -543,7 +550,7 @@ html .content > main{padding-left:0;padding-right:0}
 .ac-art{position:relative;display:block;aspect-ratio:63/88;margin-bottom:6px;border-radius:8px;background:var(--well);overflow:hidden}
 .ac-art img,.ac-art .noimg{display:flex;width:100%;height:100%;object-fit:contain}
 .ac-art .noimg{align-items:center;justify-content:center;font-size:12px;color:var(--ink-3)}
-.ac-own{position:absolute;left:6px;top:6px;padding:2px 7px;border-radius:999px;background:#16181D;color:#fff;font:700 11px var(--font)}
+.ac-own{position:absolute;left:6px;bottom:6px;padding:2px 7px;border-radius:999px;background:#16181D;color:#fff;font:700 11px var(--font)}
 .ac-pr{position:absolute;right:6px;bottom:6px;padding:2px 8px;border-radius:999px;background:#fff;color:var(--ink);font:700 12px var(--font);box-shadow:0 1px 3px rgba(0,0,0,.25)}
 .ac-n{font-size:14px;font-weight:650;line-height:1.25;overflow-wrap:anywhere}
 .ac-m{font-size:12px;color:var(--ink-3);line-height:1.3}

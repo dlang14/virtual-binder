@@ -117,7 +117,7 @@
     return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] - y[1] || String(a.n).localeCompare(String(b.n), undefined, { numeric: true });
   }
   var canAdd = function () { return !!(VB.manage && VB.manage.up && VB.manage.up() && VB.manage.quickAdd); };
-  var lastCards = {};
+  var lastCards = {}, inspectInfo = {};   // by card id, for the hearts and the magnifiers
   function cardImgUrl(c) {
     if (c.alt && /^https:\/\//.test(c.alt)) return c.alt;
     var base = typeof c.img === "string" ? c.img.replace(/\/(low|high)\.(webp|png|jpg)$/, "") : "";
@@ -132,7 +132,12 @@
       var on = VB.wishlist.has(c.id);
       return '<button type="button" class="cwish' + (on ? " on" : "") + (add ? "" : " solo") + '" data-wish="' + esc(c.id) + '" aria-pressed="' + on + '" aria-label="' + (on ? "Remove " + esc(c.name) + " from wishlist" : "Add " + esc(c.name) + " to wishlist") + '" title="' + (on ? "On wishlist — click to remove" : "Add to wishlist") + '">' + VB.wishlist.heartSvg(on) + "</button>";
     })() : "";
-    return '<div class="ccard' + (own ? " own" : add ? " addable" : "") + '"><div class="cimg"' + (add && !own ? ' data-quick="' + esc(c.id) + '"' : "") + ">" + img + "</div>" + wish + plus +
+    var copies = own ? (ownedIdx || []).reduce(function (a, i) { return a + D.entries[i].qty; }, 0) + extra : 0;
+    inspectInfo[c.id] = { name: c.name, set: d.name, number: c.n + (d.official ? "/" + d.official : ""), rarity: c.rarity || "", image: cardImgUrl(c),
+      rows: [["Market price", c.price ? priceTxt(c.price) + " · " + (c.price.cur === "USD" ? "TCGplayer market" : c.price.src + ", EUR") : "No price on TCGdex yet"],
+        ["You own", copies ? String(copies) : "None yet"]] };
+    return '<div class="ccard' + (own ? " own" : add ? " addable" : "") + '"><div class="cimg"' + (add && !own ? ' data-quick="' + esc(c.id) + '"' : "") + ">" + img + "</div>" +
+      VB.inspectBtn('data-insp="' + esc(c.id) + '"', c.name) + wish + plus +
       '<div class="cn" title="' + esc(c.name) + '">' + esc(c.name) + '</div><div class="cs">#' + esc(c.n) + (d.official ? "/" + d.official : "") + (c.rarity ? " · " + esc(c.rarity) : "") + "</div>" +
       (own ? '<div class="cp mine" title="Your value for all the copies you own, priced at each copy’s condition as in the binder">You own ' + (ownedIdx.reduce(function (a, i) { return a + D.entries[i].qty; }, 0) + extra) + " - " + (ownedIdx.length ? money(ownedIdx.reduce(function (a, i) { return a + D.entries[i].valueCents; }, 0)) + (extra ? " + " : "") : "") + (extra ? "new, price pending" : "") + "</div>"
         : '<div class="cp' + (c.price ? "" : " none") + '" title="' + esc(priceTitle(c.price)) + '">' + priceTxt(c.price) + (c.price ? ' <span class="src">' + (c.price.cur === "USD" ? "TCGplayer mkt" : esc(c.price.src) + ", EUR") + "</span>" : "") + "</div>") +
@@ -219,6 +224,8 @@
     if (ev.key === "Enter") { var first = v.querySelector(".opts .opt"); if (first) select(first.getAttribute("data-set")); }
   });
   v.addEventListener("click", function (ev) {
+    var ib = ev.target.closest("[data-insp]");
+    if (ib) { var info = inspectInfo[ib.getAttribute("data-insp")]; if (info) VB.inspect(info); return; }
     var wb = ev.target.closest("[data-wish]");
     if (wb && VB.wishlist) {
       var cid = wb.getAttribute("data-wish"), meta = lastCards[cid];
