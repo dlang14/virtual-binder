@@ -493,7 +493,9 @@
     var VB = window.VB, W = VB.wishlist, showPrices = !!(data.binder && data.binder.sharePrices);
     var rec = showPrices && W ? W.cachedPrice(it.id) : null;
     var src = it.image || (rec && rec.image) || "";
-    VB.setZoomImg(src ? [{ img: src.replace("/low.webp", "/high.webp"), thumb: src, source: "db" }] : [], null);
+    // The large picture from whichever source it came from (TCGdex, the Pokémon TCG API, TCGplayer), else the small one
+    var big = VB.bigImg ? VB.bigImg(src) : src.replace("/low.webp", "/high.webp");
+    VB.setZoomImg(src ? (big !== src ? [{ img: big, thumb: src, source: "db" }] : []).concat([{ img: src, thumb: src, source: "db" }]) : [], null);
     var fmt = showPrices && W && rec && rec.price ? W.formatUsdPrice(rec.price, friendFx) : null;
     var pid = it.tcgplayerId || (rec && rec.pid) || "";
     var buyUrl = W ? W.tcgplayerUrl(it, pid) : "https://www.tcgplayer.com/search/pokemon/product?q=" + encodeURIComponent(it.name);

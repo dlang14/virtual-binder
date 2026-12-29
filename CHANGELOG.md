@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix: some cards opened smaller than others (Crown Zenith Galarian Gallery and other cards whose picture isn't from TCGdex). The Wishlist pop-ups only asked TCGdex for its large picture, and the pop-up showed a picture at its own size. Now every source's large picture is used (the Pokémon TCG API's `_hires`, TCGplayer's `_in_1000x1000`, Scrydex's `large`, TCGdex's `high`), with the small one as a fallback, and every card opens at the same card-shaped size (440px wide, less on short or narrow screens).
 - Inspect any card: a magnifier in the top left corner of a card's picture opens it large, with its set, number, rarity, price and (where it applies) condition, copies and owner. It's on Add cards results and the Add panel, Set completion, the Wishlist, the trade builder and its trays, and a trade's cards (`VB.inspect` in `app.js`; the zoom panel now sits above the Add panel and the quick-add dialog).
 - Add cards: no **Collection / Wishlist** switch. Each card's heart (and the Add panel's) puts it on the Wishlist; "Search & add to wishlist" buttons open Add cards searched for the name. The **Own ×N** badge moved to the bottom left of the picture.
 - Trades: the builder is a list on both sides (no binder view), each with a **Set** picker like Add cards' (the sets on that side, newest first, with how much of each you own), search and sort. The verdict is measured against what you give: within 5% either way is even (blue), at least 5% more for you is green, more than 5% more from you is red, and the bar takes the same color.

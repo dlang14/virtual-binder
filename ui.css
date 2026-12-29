@@ -363,6 +363,8 @@ button{font-family:inherit}
 .zoom-card{position:relative;box-sizing:border-box;padding:28px;background:#fff;color:var(--ink);border-radius:20px;box-shadow:0 30px 80px rgba(0,0,0,.35)}
 .zoom-info h3{font:800 24px var(--display);letter-spacing:-.02em;padding-right:44px}   /* clear of the close button */
 /* Close: a tap anywhere also closes the pop-up (app.js), but this is the one people look for */
+/* Every card opens the same size: card-shaped, 440px wide (less where the screen is short or narrow), whatever size the picture is */
+#zoomImg{width:min(440px,90vw,calc(78vh * 63 / 88));height:auto}
 .zoom-x{position:absolute;top:12px;right:12px;z-index:2;display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:50%;
   background:var(--well);color:var(--ink);font:400 26px/1 var(--font);cursor:pointer}
 .zoom-x:hover{background:var(--field-on)}
@@ -634,6 +636,7 @@ html .content > main{padding-left:0;padding-right:0}
   .zoom{align-items:flex-start;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:max(14px,env(safe-area-inset-top)) 12px max(14px,env(safe-area-inset-bottom))}
   .zoom-card{width:100%;gap:14px;padding:60px 18px 22px}
   .zoom-card img{max-height:56vh;max-width:100%}
+  #zoomImg{width:min(100%,calc(56vh * 63 / 88))}
   .zoom-info{min-width:0;width:100%;max-width:100%}
   .zoom-info h3{padding-right:0}
   .zoom-x{top:10px;right:10px;width:44px;height:44px}
