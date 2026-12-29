@@ -402,9 +402,12 @@ def _summarize_wishlist(wl: dict) -> dict:
     }
 
 
-def _detail_wishlist(wl: dict) -> dict:
+def _detail_wishlist(wl: dict, view: Optional[dict] = None) -> dict:
+    """The shared Wishlist; with prices shared, the owner's nightly prices for its cards (from their page data)."""
     items = wl["items"]
-    return {
+    prices = (view or {}).get("wishlistPrices") if wl["sharePrices"] else None
+    keep = {it["id"] + ("|" + it["printing"] if it.get("printing") else "") for it in items}
+    out = {
         "id": WISHLIST_ID,
         "name": "Wishlist",
         "isWishlist": True,
@@ -418,6 +421,9 @@ def _detail_wishlist(wl: dict) -> dict:
         "cover": _wishlist_cover(items),
         "generated": "",
     }
+    if isinstance(prices, dict):
+        out["prices"] = {k: v for k, v in prices.items() if k in keep and isinstance(v, dict)}
+    return out
 
 
 def list_shared_binders(viewer: auth.Principal, table, objects, directory) -> dict:
@@ -462,7 +468,8 @@ def get_shared_binder(viewer: auth.Principal, oid: str, bid: str, table, objects
         wishlist = _shared_wishlist(store)
         if wishlist is None:
             raise HttpError(404, "shared binder not found")
-        return {**owner, "binder": _detail_wishlist(wishlist)}
+        view = _parse_view(objects.get(keys.view(sub))) if wishlist["sharePrices"] else None
+        return {**owner, "binder": _detail_wishlist(wishlist, view)}
     if bid == ALL_CARDS_ID:
         all_cards = _shared_all_cards(store)
         if all_cards is None:

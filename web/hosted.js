@@ -408,9 +408,18 @@
       (showPrices && c.unitCents != null ? '<span class="vprice">' + VB.money(c.unitCents) + "</span>" : "") + (c.qty > 1 ? '<span class="vqty">×' + c.qty + "</span>" : "") + "</div>";
   }
   var friendFx = { rate: 1.08, fallback: true }, friendWishSeq = 0;
+  // A shared Wishlist with prices carries the owner's nightly prices (friends.py); a card they don't cover is looked up live.
+  function friendNightly(it) {
+    var b = friendState.data && friendState.data.binder, W = window.VB.wishlist;
+    return b && b.prices && W && W.priceKey ? b.prices[W.priceKey(it)] || null : null;
+  }
+  function friendRec(it) {
+    var n = friendNightly(it), W = window.VB.wishlist, live = W ? W.cachedPrice(it.id) : null;
+    return n ? { price: n, pid: n.pid || (live && live.pid) || "", image: (live && live.image) || "", nightly: true } : live;
+  }
   function friendWishCardHTML(it, idx, showPrices) {
     var VB = window.VB, W = VB.wishlist;
-    var rec = showPrices && W ? W.cachedPrice(it.id) : null;
+    var rec = showPrices && W ? friendRec(it) : null;
     var fmt = showPrices && W && rec && rec.price ? W.formatUsdPrice(rec.price, friendFx) : null;
     var pid = it.tcgplayerId || (rec && rec.pid) || "";
     var buyUrl = W ? W.tcgplayerUrl(it, pid) : "https://www.tcgplayer.com/search/pokemon/product?q=" + encodeURIComponent(it.name);
@@ -437,13 +446,13 @@
     if (!showPrices || !items.length || !W) return base;
     var sum = 0, priced = 0, loading = 0;
     items.forEach(function (it) {
-      var rec = W.cachedPrice(it.id);
+      var rec = friendRec(it);
       if (!rec) { loading++; return; }
       var fmt = rec.price ? W.formatUsdPrice(rec.price, friendFx) : null;
       if (fmt) { sum += fmt.usdCents; priced++; }
     });
     if (loading) return base + " · Loading prices…";
-    if (priced) return base + " · Est. " + VB.money(sum) + " USD (TCGdex market)";
+    if (priced) return base + " · Est. " + VB.money(sum) + " USD (" + (items.some(friendNightly) ? "nightly prices, Near Mint" : "TCGdex market") + ")";
     return base;
   }
   function renderFriendWishlist(v, data) {
@@ -464,7 +473,9 @@
       W.getEurUsdRate().then(function (fx) {
         if (seq !== friendWishSeq) return;
         friendFx = fx;
-        var need = items.filter(function (it) { return W.needsFetch ? W.needsFetch(it.id) : !W.cachedPrice(it.id); });
+        var need = items.filter(function (it) {   // a nightly price still needs a picture when the item has none
+          return (!friendNightly(it) || !it.image) && (W.needsFetch ? W.needsFetch(it.id) : !W.cachedPrice(it.id));
+        });
         if (!need.length) {
           var s = $("fwishSub"), g = $("fwishGrid");
           if (s) s.textContent = friendWishSub(items, showPrices, who, data.mine);
@@ -491,7 +502,7 @@
   }
   function openFriendWishZoom(it, data) {
     var VB = window.VB, W = VB.wishlist, showPrices = !!(data.binder && data.binder.sharePrices);
-    var rec = showPrices && W ? W.cachedPrice(it.id) : null;
+    var rec = showPrices && W ? friendRec(it) : null;
     var src = it.image || (rec && rec.image) || "";
     // The large picture from whichever source it came from (TCGdex, the Pokémon TCG API, TCGplayer), else the small one
     var big = VB.bigImg ? VB.bigImg(src) : src.replace("/low.webp", "/high.webp");

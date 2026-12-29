@@ -23,6 +23,7 @@ import traceback
 from typing import Callable, Dict, List, Optional
 
 from . import SCRIPTS, keys
+from .friends import clean_wishlist_items
 from .builds import STALE_AFTER
 from .settings import Settings
 from .usage import Usage
@@ -156,6 +157,12 @@ class Builder:
         if os.path.exists(usage_file):
             os.remove(usage_file)
         flags += ["--usage-file", usage_file]
+        wishlist = self._wishlist(sub)
+        if wishlist is not None:   # priced at NM after the collection, same JustTCG cap (scripts/pricing/wishlist.py)
+            path = os.path.join(self.data, "wishlist.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"items": wishlist}, f)
+            flags += ["--wishlist", path]
         p = self.run([sys.executable, os.path.join(self.root, "scripts", "build.py"), csv_path, *flags], cwd=self.root,
                      env=self._env(trigger), capture_output=True, text=True, timeout=840 if mode != "images" else IMAGE_CHUNK + IMAGE_MARGIN - 30)
         out = (p.stdout or "") + (p.stderr or "")
@@ -183,6 +190,20 @@ class Builder:
         return {"ok": True, "message": "", "pending": int(found.group(1)) if found else 0, "mode": mode,
                 "images": {k: int(v) for k, v in counts.groupdict().items()} if counts else None}
 
+    def _wishlist(self, sub: str):
+        """The user's Wishlist items as My Binders saves them (None when there's no Wishlist to price). Never fails a build."""
+        try:
+            raw = self.table.get_binders(sub)
+            store = json.loads(raw) if raw else None
+            wl = store.get("wishlist") if isinstance(store, dict) else None
+            items = clean_wishlist_items(wl.get("items")) if isinstance(wl, dict) else []
+            return items or None
+        except ValueError:   # saved binders that aren't JSON: nothing to price
+            return None
+        except Exception:
+            traceback.print_exc()
+            return None
+
     def _log_usage(self, sub: str, trigger: str, path: str) -> None:
         """Attribute this build's JustTCG requests to the user; a logging failure never fails the build."""
         try:
@@ -200,7 +221,7 @@ class Builder:
             shutil.copytree(SCRIPTS, os.path.join(self.root, "scripts"), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         os.makedirs(self.cache, exist_ok=True)
         for name in ("binder-data.js", "data/collection.csv", "data/cards.json", "data/picks.json", "data/binders.json",
-                     "data/tcgplayer_ids.json"):
+                     "data/tcgplayer_ids.json", "data/wishlist.json"):
             path = os.path.join(self.root, name)
             if os.path.exists(path):
                 os.remove(path)
