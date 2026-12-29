@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pricing import (CardCatalog, IdRegistry, JustTcgClient, PricingService, TtlCache, PRICE_TTL)  # noqa: E402
 from pricing.catalog import market_price  # noqa: E402
 from pricing.collection import price_entries  # noqa: E402
+from pricing.wishlist import price_wishlist  # noqa: E402
 from pricing.net import get_keys  # noqa: E402
 from manage.store import row_keys  # noqa: E402
 from manage.originals import (CLASSIC_PTCG, norm_name, pick_print, print_images, ptcg_set_query, ptcg_spellings,  # noqa: E402
@@ -713,6 +714,9 @@ def parse_args():
     ap.add_argument("--max-pkmnprices-requests", type=int, default=100, metavar="N",
                     help="deprecated: stop after N PkmnPrices searches in one build (default 100). Only cards neither TCGdex nor "
                          "JustTCG has a TCGplayer id for are searched, and only when PKMNPRICES_API_KEY is set.")
+    ap.add_argument("--wishlist", metavar="PATH",
+                    help="a Wishlist as JSON ({\"items\": [...]}, as the hosted site saves it): also price those cards at NM, after the "
+                         "collection and under the same JustTCG cap, into the page data's wishlistPrices")
     ap.add_argument("--no-types", action="store_true",
                     help="skip the per-card TCGdex lookups that add Pokemon types (used by My Binders filters)")
     ap.add_argument("--no-pc-photos", action="store_true",
@@ -846,8 +850,9 @@ def load_listed_prices(csv_path):
     return out
 
 
-def price_rows(entries, pools, args):
-    """Run the pricing service over the matched rows. Returns the Coverage report (rows are updated in place)."""
+def price_rows(entries, pools, args, wishlist=None):
+    """Run the pricing service over the matched rows, then over the Wishlist's cards if one was given.
+    Returns (the Coverage report, the Wishlist's prices or None). Rows are updated in place."""
     keys = {} if args.pricecharting_only else get_keys(os.path.join(ROOT, ".env"))
     justtcg_keys = [n for n in ("JUSTTCG_API_KEY", "JUSTTCG_BACKUP_API_KEY") if n in keys]
     if args.pricecharting_only:
@@ -874,10 +879,21 @@ def price_rows(entries, pools, args):
         return dex_twin(e, pool) if pool.get("cfg", {}).get("lang", "en") == "en" else None
 
     cov = price_entries(entries, service, tcgdex_id, previous=load_listed_prices(args.csv) if not args.no_history else {})
+    wished = None
+    if wishlist is not None:   # after the collection, so the collection gets the JustTCG requests first
+        fresh = 20 * 3600 if args.refresh_prices else None   # a nightly refresh asks TCGdex again for its fallback price too
+        def tcgdex_price(card_id):
+            d = dex_card(card_id, max_age=fresh) if fresh else dex_card(card_id)
+            return market_price((d or {}).get("pricing")) if isinstance(d, dict) else None
+        wished = price_wishlist(wishlist, service, tcgdex_price, time.strftime("%Y-%m-%d"))
+        by_src = {}
+        for p in wished.values():
+            by_src[p["src"]] = by_src.get(p["src"], 0) + 1
+        print(f"wishlist: {len(wished)} of {len(wishlist)} cards priced (" + (", ".join(f"{n} {k}" for k, n in sorted(by_src.items())) or "none") + ")")
     service.save()
     if args.usage_file:
         write_usage(args.usage_file, provider)
-    return cov
+    return cov, wished
 
 def write_usage(path, provider):
     """What this build spent on JustTCG, for the hosted usage log: totals, the primary key's last quota, and the backup key's
@@ -1053,7 +1069,11 @@ def main():
         print(f"  NO IMAGE: {e['product']} | {e['console']}", file=sys.stderr)
 
     # Price every English row at its own condition and printing (JustTCG / TCGplayer); see scripts/pricing/.
-    coverage = price_rows(entries, pools, args)
+    wishlist = None
+    if args.wishlist:
+        raw = read_json_file(args.wishlist, "--wishlist")
+        wishlist = [it for it in ((raw or {}).get("items") if isinstance(raw, dict) else raw) or [] if isinstance(it, dict)]
+    coverage, wishlist_prices = price_rows(entries, pools, args, wishlist)
     print(coverage.format())
 
     # Pokedex views: every owned card per National Dex species, most valuable per card first.
@@ -1163,6 +1183,8 @@ def main():
         "history": history,
         "dexSets": catalog, "ownedDex": owned_dex, "completion": completion,
     }
+    if wishlist_prices is not None:   # only when the build was given a Wishlist (the hosted builder does; the page falls back to TCGdex)
+        out["wishlistPrices"] = wishlist_prices
     with open(os.path.join(ROOT, "data", "cards.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, indent=1)
     with open(os.path.join(ROOT, "binder-data.js"), "w", encoding="utf-8") as f:

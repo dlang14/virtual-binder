@@ -86,7 +86,7 @@
   function tcgplayerUrl(item, pid, official) {
     var id = String(pid || (item && item.tcgplayerId) || "").trim();
     if (/^\d+$/.test(id)) return "https://www.tcgplayer.com/product/" + encodeURIComponent(id);
-    var rec = item && item.id ? cachedPrice(item.id) : null;
+    var rec = item && item.id ? priceRec(item) : null;
     var off = official || (item && item.setTotal) || (rec && rec.official);
     var q = [item && item.name, searchNumber(item && item.number, off)].filter(Boolean).join(" ").trim() || "pokemon";
     return "https://www.tcgplayer.com/search/pokemon/product?q=" + encodeURIComponent(q);
@@ -120,11 +120,18 @@
 
   function formatUsdPrice(pp, fx) {
     if (!pp || typeof pp.c !== "number" || pp.c <= 0) return null;
+    if (pp.cur === "USD" && pp.src === "TCGplayer") {   // a nightly JustTCG price, like the binder's
+      return {
+        usdCents: pp.c, text: money(pp.c), converted: false, eurText: "",
+        source: "TCGplayer NM" + (pp.upd ? " · " + shortDate(pp.upd) : ""),
+        title: "TCGplayer price, Near Mint" + (pp.var ? ", " + pp.var : "") + ", via JustTCG" + (pp.upd ? " · " + pp.upd : "") + " (nightly refresh)"
+      };
+    }
     if (pp.cur === "USD") {
       return {
         usdCents: pp.c, text: money(pp.c), converted: false, eurText: "",
-        source: "TCGplayer market",
-        title: (pp.src || "TCGplayer market") + (pp.var ? " (" + pp.var + ")" : "") + (pp.upd ? " · updated " + pp.upd : "")
+        source: "TCGplayer market" + (pp.cond && pp.upd ? " · " + shortDate(pp.upd) : ""),
+        title: (pp.src || "TCGplayer market") + (pp.var ? " (" + pp.var + ")" : "") + " from TCGdex" + (pp.upd ? " · updated " + pp.upd : "")
       };
     }
     var rate = fx && fx.rate > 0 ? fx.rate : FX_FALLBACK;
@@ -158,6 +165,19 @@
     var c = cachedPrice(cardId);
     return !c || !("official" in c);
   }
+  // ---- nightly prices: on the hosted site every build prices the Wishlist at Near Mint like the collection (JustTCG's
+  // TCGplayer price, else TCGdex's market price), into the page data (scripts/pricing/wishlist.py). Those win; a card
+  // the last build didn't price (added since) shows the browser's own TCGdex lookup until the next one.
+  function priceKey(it) { return String((it && it.id) || "") + (it && it.printing ? "|" + it.printing : ""); }
+  function nightly(it) { var P = VB.D && VB.D.wishlistPrices; return P ? P[priceKey(it)] || null : null; }
+  function priceRec(it) {
+    var n = nightly(it), live = it && it.id ? cachedPrice(it.id) : null;
+    if (!n) return live;
+    return { price: n, pid: n.pid || (live && live.pid) || "", image: (live && live.image) || "", official: live && live.official, nightly: true };
+  }
+  function needsLookup(it) { return !nightly(it) ? needsFetch(it.id) : (!it.image && needsFetch(it.id)); }   // a nightly price still needs a picture
+  var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function shortDate(d) { var m = /^(\d{4})-(\d\d)-(\d\d)/.exec(String(d || "")); return m ? MON[+m[2] - 1] + " " + (+m[3]) : ""; }
   function pickTcgplayerId(pr, pp) {
     if (pp && pp.pid) return String(pp.pid);
     var tp = (pr && pr.tcgplayer) || {};
@@ -218,7 +238,7 @@
   }
 
   function cardHTML(it, idx) {
-    var rec = cachedPrice(it.id);
+    var rec = priceRec(it);
     var fmt = rec && rec.price ? formatUsdPrice(rec.price, loadedFx) : null;
     var pid = it.tcgplayerId || (rec && rec.pid) || "";
     var buyUrl = tcgplayerUrl(it, pid);
@@ -237,9 +257,10 @@
   }
 
   function totalSummary(list) {
-    var sum = 0, priced = 0, loading = 0;
+    var sum = 0, priced = 0, loading = 0, nights = 0;
     list.forEach(function (it) {
-      var rec = cachedPrice(it.id);
+      var rec = priceRec(it);
+      if (rec && rec.nightly) nights++;
       if (!rec) { loading++; return; }
       var fmt = rec.price ? formatUsdPrice(rec.price, loadedFx) : null;
       if (fmt) { sum += fmt.usdCents; priced++; }
@@ -247,8 +268,8 @@
     if (!list.length) return "0 cards";
     var parts = [list.length + " card" + (list.length === 1 ? "" : "s")];
     if (loading) parts.push("Loading prices (" + (list.length - loading) + "/" + list.length + ")…");
-    else if (priced) parts.push("Est. " + money(sum) + " USD (TCGdex market" + (priced < list.length ? " · " + (list.length - priced) + " unpriced" : "") + ")");
-    else parts.push("No TCGdex prices available");
+    else if (priced) parts.push("Est. " + money(sum) + " USD (" + (nights ? "nightly prices, Near Mint" : "TCGdex market") + (priced < list.length ? " · " + (list.length - priced) + " unpriced" : "") + ")");
+    else parts.push("No prices available");
     return parts.join(" · ");
   }
 
@@ -265,11 +286,13 @@
       '<button type="button" class="btn primary" data-wact="add">+ Add to wishlist</button>' +
       (window.VB_HOSTED ? '<span class="share-ctl"><label class="share-opt"><input type="checkbox" data-wshare="binder"' + (w.shared ? " checked" : "") + "> Share wishlist</label>" +
         (w.shared ? '<label class="share-opt"><input type="checkbox" data-wshare="prices"' + (w.sharePrices ? " checked" : "") + "> Share prices as well?</label>" : "") + "</span>" : "") +
-      (list.length ? '<button type="button" class="btn" data-wact="refresh" title="Fetch fresh TCGdex prices and EUR→USD rate">Refresh prices</button>' : "") +
+      (list.some(function (it) { return !nightly(it); }) ? '<button type="button" class="btn" data-wact="refresh" title="Fetch fresh TCGdex prices and EUR→USD rate for cards the nightly refresh hasn\u2019t priced yet">Refresh prices</button>' : "") +
       "</div></div>" +
       (list.length
         ? '<div class="cgrid wgrid">' + list.map(cardHTML).join("") + '</div>' +
-          '<p class="vsub">Wishlist cards are separate from your collection and assume Near Mint (NM). Market prices come from TCGdex (zero JustTCG API requests); Cardmarket EUR prices are converted to USD automatically.</p>'
+          '<p class="vsub">' + (VB.D && VB.D.wishlistPrices
+            ? "Wishlist cards are separate from your collection and priced at Near Mint (NM) in the nightly refresh (3 AM Eastern), the same TCGplayer prices as your binder; where TCGplayer has none, TCGdex\u2019s market price stands in. A card added since the last refresh shows TCGdex\u2019s market price until the next one."
+            : "Wishlist cards are separate from your collection and assume Near Mint (NM). Market prices come from TCGdex (zero JustTCG API requests); Cardmarket EUR prices are converted to USD automatically.") + "</p>"
         : '<div class="bempty"><h2>Your wishlist is empty</h2><p>Save cards you are hunting for without affecting your collection totals or set completion counts.</p>' +
           '<div class="bempty-row"><button type="button" class="btn primary" data-wact="add">+ Add cards to wishlist</button>' +
           '<button type="button" class="btn" data-go="completion">Browse Set completion</button></div>' +
@@ -282,7 +305,7 @@
     getEurUsdRate(force).then(function (fx) {
       if (seq !== renderSeq) return;
       loadedFx = fx;
-      var need = force ? list.slice() : list.filter(function (it) { return needsFetch(it.id); });
+      var need = list.filter(function (it) { return force ? !nightly(it) : needsLookup(it); });
       if (!need.length) {
         updateDom(list);
         return;
@@ -311,7 +334,7 @@
   }
 
   function openZoom(it) {
-    var rec = cachedPrice(it.id);
+    var rec = priceRec(it);
     var src = it.image || (rec && rec.image) || "";
     // The large picture from whichever source it came from (TCGdex, the Pokémon TCG API, TCGplayer), else the small one
     var big = VB.bigImg ? VB.bigImg(src) : src.replace("/low.webp", "/high.webp");
@@ -321,11 +344,12 @@
     var buyUrl = tcgplayerUrl(it, pid);
     $("zoomInfo").innerHTML = "<h3>" + esc(it.name) + (it.printing ? ' <span class="var">· ' + esc(it.printing) + "</span>" : "") + "</h3>" +
       "<div>" + esc(it.setName || it.setId || "Unknown set") + (it.number ? " · #" + esc(it.number) : "") + " · Wishlist (NM)</div>" +
-      '<dl><dt>Market price</dt><dd id="wishZoomPrice">' + (fmt ? esc(fmt.text) + " · " + esc(fmt.source) : rec ? "No TCGdex price available" : "Looking up on TCGdex…") + "</dd></dl>" +
+      '<dl><dt>' + (rec && rec.nightly && rec.price.src === "TCGplayer" ? "Price" : "Market price") + '</dt><dd id="wishZoomPrice">' + (fmt ? esc(fmt.text) + " · " + esc(fmt.source) : rec ? "No price available" : "Looking up on TCGdex…") + "</dd>" +
+      (rec && rec.nightly && rec.price.var ? "<dt>Printing</dt><dd>" + esc(rec.price.var) + "</dd>" : "") + "</dl>" +
       '<div class="zact"><a class="btn primary" id="wishZoomBuy" href="' + esc(buyUrl) + '" target="_blank" rel="noopener noreferrer">Buy on TCGplayer ↗</a>' +
       '<button type="button" class="btn" data-wish-rm-zoom="' + esc(it.id) + '" data-wish-pr="' + esc(it.printing || "") + '">Remove from wishlist</button></div>';
     $("zoom").hidden = false;
-    if (needsFetch(it.id)) {
+    if (!(rec && rec.nightly) && needsFetch(it.id)) {
       Promise.all([getEurUsdRate(), fetchCardPrice(it.id)]).then(function (res) {
         loadedFx = res[0];
         var r2 = res[1], el = $("wishZoomPrice"), a = $("wishZoomBuy");
@@ -382,10 +406,11 @@
   });
 
   VB.registerTab("wishlist", "wishlistView", function () { render(false); }, "wishlist");
+  if (VB.onData) VB.onData(function () { if (view && !view.hidden) render(false); });   // rebuilt page data: its nightly prices
   VB.wishlist = {
     items: items, has: has, add: add, remove: remove, toggle: toggle,
     settings: settings, setSettings: setSettings, summary: summary,
     tcgplayerUrl: tcgplayerUrl, getEurUsdRate: getEurUsdRate, formatUsdPrice: formatUsdPrice,
-    fetchCardPrice: fetchCardPrice, cachedPrice: cachedPrice, needsFetch: needsFetch, heartSvg: heartSvg, render: render
+    fetchCardPrice: fetchCardPrice, cachedPrice: cachedPrice, needsFetch: needsFetch, heartSvg: heartSvg, render: render, priceKey: priceKey
   };
 })();
