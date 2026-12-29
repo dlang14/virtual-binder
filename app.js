@@ -387,11 +387,12 @@
   function inspectBtn(attrs, name, small) {
     return '<button type="button" class="insp' + (small ? " sm" : "") + '" ' + attrs + ' aria-label="Inspect ' + esc(name || "this card") + '" title="Inspect">' + INSPECT_SVG + "</button>";
   }
-  function bigImg(u) {   // the card database's large picture, where the address says how to ask for it
+  function bigImg(u) {   // the large picture, where the address says how to ask for it (the pop-up falls back to the small one)
     u = String(u || "");
     if (/\/low\.(webp|png|jpg)$/.test(u)) return u.replace(/\/low\.(webp|png|jpg)$/, "/high.$1");   // TCGdex
     if (/images\.scrydex\.com\/.*\/small$/.test(u)) return u.replace(/\/small$/, "/large");
     if (/images\.pokemontcg\.io\/.*\/[^/_]+\.png$/.test(u)) return u.replace(/\.png$/, "_hires.png");
+    if (/tcgplayer-cdn\.tcgplayer\.com\/product\/\d+_\d+w\.jpg$/.test(u)) return u.replace(/_\d+w\.jpg$/, "_in_1000x1000.jpg");   // as scripts/manage/originals.py saves it
     return u;
   }
   function inspect(c) {
