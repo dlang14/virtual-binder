@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import time
-from typing import Callable
+from typing import Callable, Optional
 
 from .rest import HttpError
 
@@ -19,11 +19,14 @@ class Builds:
     def __init__(self, table, invoker, clock: Callable[[], float] = time.time):
         self.table, self.invoker, self.clock = table, invoker, clock
 
-    def request(self, sub: str, mode: str, trigger: str = "") -> dict:
-        """trigger (manual / nightly / upload) labels a full build's JustTCG requests in the usage log."""
+    def request(self, sub: str, mode: str, trigger: str = "", unlimited: Optional[bool] = None) -> dict:
+        """trigger (manual / nightly / upload) labels a full build's JustTCG requests in the usage log. unlimited: whether this user
+        (an ADMIN) has no daily JustTCG limit; it's kept with the build, for the builder, which can't see groups. None: as last known."""
         if mode not in MODES:
             raise ValueError(mode)
         now = int(self.clock())
+        if unlimited is not None:
+            self.table.build_set_unlimited(sub, unlimited)
         if trigger and mode == "full":
             self.table.build_set_trigger(sub, trigger)
         if self.table.build_try_start(sub, mode, now, STALE_AFTER):

@@ -61,9 +61,13 @@ class CsvCollection:
         os.replace(tmp, self.path)
 
     def append(self, row: Row) -> None:
+        self.extend([row])
+
+    def extend(self, new: List[Row]) -> None:
+        """Append rows in one write, so the .prev.csv beside the file is the collection before all of them."""
         with self._lock:
             fields, rows, nl = self._read()
-            rows.append({c: row.get(c, "") for c in fields})
+            rows.extend({c: row.get(c, "") for c in fields} for row in new)
             self._commit(fields, rows, nl)
 
     def edit(self, key: str, change: Callable[[Row], None]) -> Row:

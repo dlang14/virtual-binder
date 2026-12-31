@@ -89,6 +89,9 @@ class DynamoTable:
     def build_set_trigger(self, sub: str, trigger: str) -> None:
         self._update(sub, "BUILD", "SET #trigger = :t", {":t": trigger})
 
+    def build_set_unlimited(self, sub: str, unlimited: bool) -> None:
+        self._update(sub, "BUILD", "SET #unlimited = :u", {":u": unlimited})
+
     def build_queue_again(self, sub: str, mode: str) -> None:
         expr = "SET #again = :t, #againMode = :m" if mode == "full" else "SET #again = :t, #againMode = if_not_exists(#againMode, :m)"
         self._update(sub, "BUILD", expr, {":t": True, ":m": mode})

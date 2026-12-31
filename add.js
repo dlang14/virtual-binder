@@ -1,7 +1,9 @@
 // Add cards: search TCGdex by name or list a whole set (newest sets first or by price, optionally one rarity), pick a card from the result grid, choose its
-// printing, condition and quantity in the Add panel (a bottom sheet on phones), and save it to data/collection.csv through
-// scripts/serve.py (or the hosted API). Also gives the card page its save / remove calls and Set completion its quick-add
-// dialog (the same panel). Needs the local server; on a plain file:// page it says so.
+// printing, condition and quantity in the Add panel (a bottom sheet on phones), or tap its + for one Near Mint copy; either
+// puts it on a list that is saved to
+// data/collection.csv through scripts/serve.py (or the hosted API) 20 cards at a time: one write, one rebuild and one price
+// request for all of them. Also gives the card page its save / remove calls and Set completion its quick-add dialog (the
+// same panel, saved at once). Needs the local server; on a plain file:// page it says so.
 // The server prices and rebuilds the page data after each change; the banner follows that build, then loads the new data
 // into the open page (VB.refreshData), so nobody has to reload.
 (function () {
@@ -28,7 +30,7 @@
 
   function api(method, path, body) {
     return fetch(path, { method: method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined })
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || "request failed"); return j; }); });
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) { var e = new Error(j.error || "request failed"); e.status = r.status; throw e; } return j; }); });
   }
   var cssq = function (s) { return window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"); };
 
@@ -45,13 +47,22 @@
         fresh === "failed" ? 'Your pages were rebuilt but didn\'t load here. <button type="button" class="link" data-reload>Reload to see them</button>' :
         fresh !== "done" ? "Updating your pages…" :
         "Your pages are up to date." + (build.pending ? " " + build.pending + " card" + (build.pending > 1 ? "s show" : " shows") +
-          " “price pending”: the price service's limit or an outage stopped the lookup, and the next add or rebuild retries it." : "")) + "</p>";
+          " “price pending”: " + (window.VB_HOSTED ? "a daily price limit or an outage stopped the lookup, and the nightly refresh tries again." :
+            "the price service's limit or an outage stopped the lookup, and the next add or rebuild retries it.") : "")) + "</p>";
   }
-  function changed() {  // a change was saved: show the banner and follow the rebuild the server started
-    changes++; gen++; build = null; fresh = ""; clearTimeout(timer); track();
+  function changed(n) {  // n changes (default 1) were saved: show the banner and follow the rebuild the server started
+    changes += n || 1; gen++; build = null; fresh = ""; clearTimeout(timer); track();
   }
   function paint() {  // the banner also shows on Set completion, so it's found by attribute
-    Array.prototype.forEach.call(document.querySelectorAll("[data-addbanner]"), function (el) { el.innerHTML = banner(); });
+    steady(function () { Array.prototype.forEach.call(document.querySelectorAll("[data-addbanner]"), function (el) { el.innerHTML = banner(); }); });
+  }
+  // Runs a repaint of something above the results (the list, the banner) and scrolls by as much as it moved them, so they stay
+  // where they are on screen: someone tapping + on card after card must hit the card they see.
+  function steady(repaint) {
+    var grid = shown.length && view && !view.hidden && $("addResults"), y = grid && grid.getBoundingClientRect().top;
+    repaint();
+    var by = grid ? grid.getBoundingClientRect().top - y : 0;
+    if (Math.abs(by) >= 1) window.scrollBy({ top: by, behavior: "instant" });
   }
   function settle(err) { var w = waiters; waiters = []; w.forEach(function (f) { f(err); }); }
   function track() {
@@ -69,6 +80,105 @@
   }
   // Resolves once the page shows the latest change (rejects if the build or the reload failed); used by the card page.
   function updated() { return new Promise(function (ok, fail) { waiters.push(function (err) { if (err) fail(err); else ok(); }); }); }
+
+  // ---- the list: cards added here wait in this browser and are saved together ----
+  // It goes out by itself at BULK cards, when you press Save or leave the tab, and when the app next opens (cards left by a
+  // closed page). localStorage is the one copy, read before every change, so two open tabs share a list and don't save it twice.
+  // An item: {k, id, name, set, number, image, printing, label, cond, qty, notes, sent?, err?}. sent: in a request that hasn't
+  // answered. If the answer never comes (connection lost, page closed), nobody knows whether the card was saved, so it is not
+  // sent again until you say so. err: the server refused this card.
+  var BULK = 20;   // MAX_BULK in scripts/manage/service.py: the cards one price request covers
+  var QKEY = "virtualBinder.addList.v1" + (window.VB_USER ? "." + window.VB_USER : "");
+  var mem = [], stored = true, sending = null, sendAll = false, listErr = "";   // sending: {k: 1} for the request in flight
+  function list() {
+    if (stored) try { mem = JSON.parse(localStorage.getItem(QKEY) || "[]"); } catch (e) { stored = false; }
+    if (!Array.isArray(mem)) mem = [];
+    return mem;
+  }
+  function setList(l) {
+    mem = l;
+    if (stored) try { if (l.length) localStorage.setItem(QKEY, JSON.stringify(l)); else localStorage.removeItem(QKEY); } catch (e) {
+      stored = false;   // full or blocked: keep the list in memory, and no old copy that a later visit would save again
+      try { localStorage.removeItem(QKEY); } catch (e2) {}
+    }
+    paintList();
+  }
+  var isReady = function (x) { return !x.sent && !x.err; };
+  var isLost = function (x) { return !!x.sent && !(sending && sending[x.k]); };
+  function listedQty(id) { return list().reduce(function (a, x) { return a + (x.id === id ? x.qty : 0); }, 0); }
+  function toList(c, p, cond, qty, notes) {
+    var l = list(), note = notes.trim();
+    var same = l.filter(function (x) { return !x.sent && x.id === c.id && x.printing === p.key && x.cond === cond && x.notes === note && x.qty + qty <= 999; })[0];
+    if (same) { same.qty += qty; delete same.err; }
+    else l.push({ k: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), id: c.id, name: c.name, set: c.set, number: c.number, image: c.image || "",
+      printing: p.key, label: p.label, cond: cond, qty: qty, notes: note });
+    listErr = ""; setList(l); flush(false);
+  }
+  // Save the list's next BULK cards; all: also a part-full batch, and keep going until the list is empty.
+  function flush(all) {
+    if (!up) return;
+    if (sending) { sendAll = sendAll || all; return; }
+    var l = list(), go = l.filter(isReady).slice(0, BULK);
+    if (!go.length || (!all && go.length < BULK)) return;
+    sending = {}; go.forEach(function (x) { x.sent = 1; sending[x.k] = 1; });
+    listErr = ""; setList(l);
+    var ok = false, mine = sending;
+    api("POST", "/api/collection/entries/bulk", { cards: go.map(function (x) { return { cardId: x.id, printing: x.printing, condition: x.cond, qty: x.qty, notes: x.notes }; }) })
+      .then(function (r) {
+        var bad = {};
+        go.forEach(function (x, i) {
+          var a = r.results[i];
+          if (a.error) bad[x.k] = a.error; else localAdds[x.id] = (localAdds[x.id] || 0) + x.qty;
+        });
+        ok = true; sending = null;
+        setList(list().filter(function (x) { return !mine[x.k] || bad[x.k]; }).map(function (x) { if (bad[x.k]) { delete x.sent; x.err = bad[x.k]; } return x; }));
+        if (r.added) changed(r.added);
+      }).catch(function (e) {
+        sending = null;
+        var refused = e.status >= 400 && e.status < 500;   // nothing was saved: the cards just stay on the list
+        listErr = refused ? e.message : "";
+        setList(list().map(function (x) { if (refused && mine[x.k]) delete x.sent; return x; }));
+      }).then(function () {
+        paintResults(); if (main) main.refresh();
+        var more = all || sendAll; sendAll = false;
+        if (ok) flush(more);
+      });
+  }
+  function paintList() { steady(drawList); }
+  function drawList() {   // the count, Save and any problem stay at the top of the screen while the results scroll (.al-head)
+    var l = list(), el = $("acList"), btn = document.querySelector(".add-btn");
+    if (btn) { if (l.length) btn.setAttribute("data-badge", l.length); else btn.removeAttribute("data-badge"); }
+    if (!el) return;
+    var lost = l.filter(isLost), n = l.length - lost.length, bad = l.filter(function (x) { return x.err; }).length, busy = !!sending;
+    el.hidden = !l.length;
+    el.innerHTML = !l.length ? "" : '<div class="al-head"><div class="al-top"><div class="al-t"><h2>' + (n > BULK || !n ? l.length + " card" + (l.length === 1 ? "" : "s") : n + " of " + BULK) + " on your list</h2><p>" +
+      "Saves by itself at " + BULK + '<span class="al-also">, or when you leave this page</span>.</p></div>' +
+      (n ? '<button type="button" class="al-save" data-l-save' + (busy ? " disabled" : "") + ">" + (busy ? "Saving…" : "Save " + n + " now") + "</button>" : "") + "</div>" +
+      '<div class="al-bar" aria-hidden="true"><i style="width:' + Math.min(100, Math.round(100 * n / BULK)) + '%"></i></div>' +
+      (listErr ? '<p class="al-err" role="alert">Not saved: ' + esc(listErr) + (/[.!?]$/.test(listErr) ? "" : ".") + " Your list is kept in this browser.</p>" : "") +
+      (bad ? '<p class="al-err" role="alert">' + bad + " card" + (bad === 1 ? "" : "s") + " couldn't be added (marked below). Save tries again, or take " + (bad === 1 ? "it" : "them") + " off the list.</p>" : "") +
+      (lost.length ? '<p class="al-err" role="alert">The connection dropped while saving ' + lost.length + " card" + (lost.length === 1 ? "" : "s") + " (marked “not sure”), so " + (lost.length === 1 ? "it" : "they") +
+        ' may already be in your collection. Check your binder first. <button type="button" class="link" data-l-again>Save again</button> <button type="button" class="link" data-l-drop>Take off the list</button></p>' : "") +
+      '</div><ul class="al-items">' + l.slice().reverse().map(function (x) {
+        var st = isLost(x) ? "Not sure it saved" : x.err || "";
+        return '<li class="' + (st ? "bad" : "") + '"><span class="al-pic">' + (x.image ? '<img loading="lazy" src="' + esc(x.image) + '" alt="">' : "") + '</span><span class="al-n"><b>' + esc(x.name) + "</b><span>" +
+          esc(x.set + " · #" + x.number) + "</span><span>" + esc("×" + x.qty + " · " + x.cond + " · " + x.label) + "</span>" + (st ? '<span class="al-why">' + esc(st) + "</span>" : "") + "</span>" +
+          '<button type="button" class="al-x" data-l-del="' + esc(x.k) + '" aria-label="' + esc("Take " + x.name + " #" + x.number + " off the list") + '"' + (sending && sending[x.k] ? " disabled" : "") + ">×</button></li>";
+      }).join("") + "</ul>";
+  }
+  function listClick(t) {   // a click in the list; true if it was one of its buttons
+    var b, l = list();
+    if (t.closest("[data-l-save]")) { l.forEach(function (x) { delete x.err; }); setList(l); flush(true); }
+    else if (t.closest("[data-l-again]")) { l.forEach(function (x) { if (isLost(x)) delete x.sent; }); setList(l); flush(true); }
+    else if (t.closest("[data-l-drop]")) setList(l.filter(function (x) { return !isLost(x); }));
+    else if ((b = t.closest("[data-l-del]"))) {
+      var k = b.getAttribute("data-l-del"); setList(l.filter(function (x) { return x.k !== k; }));
+      var next = view.querySelector("[data-l-del]"); if (next) next.focus({ preventScroll: true });
+    } else return false;
+    paintResults(); if (main) main.refresh();
+    return true;
+  }
+  window.addEventListener("storage", function (ev) { if (ev.key === QKEY || ev.key === null) { paintList(); paintResults(); } });   // another tab changed it
 
   // ---- what you own, and prices ----
   function setOf(id) { var i = String(id).lastIndexOf("-"); return i > 0 ? id.slice(0, i) : ""; }
@@ -96,7 +206,8 @@
       : '<span class="noimg">No image</span>';
   }
   // A tile is the card (a button that opens the Add panel) plus, in its top right corner, a heart that puts the card on the
-  // Wishlist (any printing) or takes it off, as on Set completion. Two buttons side by side: a button can't hold another.
+  // Wishlist (any printing) or takes it off, as on Set completion, and, in its bottom right corner, a + that puts one Near Mint
+  // copy on the list. Buttons side by side: a button can't hold another.
   function heartHTML(c) {
     var W = VB.wishlist; if (!W) return "";
     var on = W.has(c.id), what = c.name + " (" + c.set + " #" + c.number + ")";
@@ -104,13 +215,19 @@
       esc((on ? "Remove " : "Add ") + what + (on ? " from your Wishlist" : " to your Wishlist")) + '" title="' + (on ? "On your Wishlist: click to remove" : "Add to your Wishlist") + '">' +
       W.heartSvg(on) + "</button>";
   }
+  var PLUS = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5v11M2.5 8h11" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>';
+  function plusHTML(c, wait) {   // the card's first printing: the ordinary one (Normal, else Holo), as the Add panel starts on
+    var what = "Near Mint" + (c.printings.length > 1 ? " " + c.printings[0].label : "");
+    return '<button type="button" class="ac-plus" data-plus="' + esc(c.id) + '" aria-label="' +
+      esc("Add 1 " + what + " " + c.name + " (" + c.set + " #" + c.number + ") to your list" + (wait ? ", " + wait + " on it now" : "")) + '" title="' + esc("Add 1 " + what + " to your list") + '">' + PLUS + "</button>";
+  }
   function tileHTML(c, on) {
-    var own = ownedQty(c.id), pr = priceText(c.price);
+    var own = ownedQty(c.id), wait = listedQty(c.id), pr = priceText(c.price);
     return '<div class="ac-tile' + (on ? " on" : "") + '"><button type="button" class="ac-card" data-pick="' + esc(c.id) + '" aria-pressed="' + on + '" aria-label="' +
-      esc(c.name + ", " + c.set + " #" + c.number + (pr ? ", " + pr : "") + (own ? ", you own " + own : "")) + '">' +
-      '<span class="ac-art">' + artHTML(c) + (own ? '<span class="ac-own">Own ×' + own + "</span>" : "") + (pr ? '<span class="ac-pr">' + esc(pr) + "</span>" : "") + "</span>" +
+      esc(c.name + ", " + c.set + " #" + c.number + (pr ? ", " + pr : "") + (own ? ", you own " + own : "") + (wait ? ", " + wait + " on your list" : "")) + '">' +
+      '<span class="ac-art">' + artHTML(c) + (own || wait ? '<span class="ac-own' + (wait ? " wait" : "") + '">' + (own ? "Own ×" + own + (wait ? " +" + wait : "") : "On list ×" + wait) + "</span>" : "") + (pr ? '<span class="ac-pr">' + esc(pr) + "</span>" : "") + "</span>" +
       '<span class="ac-n">' + esc(c.name) + '</span><span class="ac-m">' + esc(c.set + " · #" + c.number) + "</span></button>" +
-      VB.inspectBtn('data-insp="' + esc(c.id) + '"', c.name) + heartHTML(c) + "</div>";
+      VB.inspectBtn('data-insp="' + esc(c.id) + '"', c.name) + heartHTML(c) + plusHTML(c, wait) + "</div>";
   }
   // The card large, with what the result knows about it (VB.inspect in app.js)
   function inspectCard(c) {
@@ -120,13 +237,28 @@
         ["Printings", (c.printings || []).map(function (p) { return p.label; }).join(", ")]] });
   }
   var SKELETON = '<span class="ac-tile sk" aria-hidden="true"><span class="ac-art"></span><i></i><i></i></span>';
-  function visible() { return hideOwned ? shown.filter(function (c) { return !ownedQty(c.id); }) : shown; }
+  var tapped = {};   // cards added with + in this search: "Hide cards I own" leaves them in place, or the next card would slide under the tap
+  function visible() { return hideOwned ? shown.filter(function (c) { return tapped[c.id] || (!ownedQty(c.id) && !listedQty(c.id)); }) : shown; }
+  var TILE_BTNS = ["data-pick", "data-plus", "data-wish", "data-insp"];
   function paintResults() {
     var grid = $("addResults"); if (!grid) return;
-    var cur = main && main.card(), a = document.activeElement, keep = a && grid.contains(a) ? a.getAttribute("data-pick") : null;
-    grid.innerHTML = searching && !shown.length ? new Array(PAGE + 1).join(SKELETON)
-      : visible().map(function (c) { return tileHTML(c, !!cur && cur.id === c.id); }).join("");
-    if (keep) { var t = grid.querySelector('[data-pick="' + cssq(keep) + '"]'); if (t) t.focus({ preventScroll: true }); }
+    var cur = main && main.card(), a = document.activeElement, at = null;
+    if (a && grid.contains(a)) TILE_BTNS.some(function (k) { return a.hasAttribute(k) && (at = "[" + k + '="' + cssq(a.getAttribute(k)) + '"]'); });
+    if (searching && !shown.length) grid.innerHTML = new Array(PAGE + 1).join(SKELETON);
+    else {   // redraw only the tiles that changed, so a save coming back can't swallow a tap on another card, and pictures don't blink
+      var cards = visible(), old = grid.children, box = document.createElement("div");
+      cards.forEach(function (c, i) {
+        var was = old[i], html = tileHTML(c, !!cur && cur.id === c.id);
+        if (was && was.vbHtml === html) return;
+        box.innerHTML = html;
+        var el = box.firstChild, pic = was && was.vbId === c.id && was.querySelector(".ac-art > :first-child");
+        el.vbHtml = html; el.vbId = c.id;
+        if (pic) { var np = el.querySelector(".ac-art > :first-child"); np.parentNode.replaceChild(pic, np); }
+        if (was) grid.replaceChild(el, was); else grid.appendChild(el);
+      });
+      while (old.length > cards.length) grid.removeChild(grid.lastChild);
+    }
+    if (at && !document.contains(a)) { var t = grid.querySelector(at); if (t) t.focus({ preventScroll: true }); }
     paintStatus();
   }
   function paintStatus() {
@@ -160,7 +292,7 @@
     if (q.name.length < 2 && !q.setId) { err = "Type at least two letters of a card name, or pick a set to see every card in it."; shown = []; total = 0; paintResults(); return; }
     var my = ++seq; searching = true; err = "";
     if (!offset) {
-      shown = []; total = 0; if (main) main.close(true);
+      shown = []; total = 0; tapped = {}; if (main) main.close(true);
       slow = false; clearTimeout(slowTimer);
       slowTimer = setTimeout(function () { if (my === seq && searching) { slow = true; paintStatus(); } }, 1500);
     }
@@ -223,14 +355,15 @@
     return { id: c.id, name: c.name, setId: setOf(c.id), setName: c.set || "", number: c.number || "", image: c.image || "", printing: printing || "", tcgplayerId: c.tcgplayerId || "" };
   }
   function panelHTML(st) {   // (TCGdex gives some cards the rarity "None": left out)
-    var c = st.card, own = ownedQty(c.id), pr = c.price, W = VB.wishlist, onWish = !!(W && W.has(c.id)), prints = c.printings;
+    var c = st.card, own = ownedQty(c.id), wait = listedQty(c.id), pr = c.price, W = VB.wishlist, onWish = !!(W && W.has(c.id)), prints = c.printings;
     var acts = '<button type="button" class="ac-add" data-p-add' + (st.busy ? " disabled" : "") + ">" + (st.busy ? "Adding…" : "Add " + st.qty + " to collection") + "</button>" +
         (W ? '<button type="button" class="ac-heart" data-p-wish aria-pressed="' + onWish + '" aria-label="' + (onWish ? "Remove from Wishlist" : "Add to Wishlist") + '">' + HEART + "</button>" : "");
     return '<div class="ac-top"><span class="ac-art">' + artHTML(c) + VB.inspectBtn("data-p-insp", c.name, true) + '</span><div class="ac-ti"><h2>' + esc(c.name) + "</h2><p>" + esc(c.set + " · #" + c.number) + "</p>" +
       (c.rarity && c.rarity !== "None" ? '<p class="ac-rar">' + esc(c.rarity) + "</p>" : "") + '</div><button type="button" class="ac-x" data-p-close aria-label="Close">×</button></div>' +
       (pr ? '<div class="ac-price"><b>' + esc(priceText(pr)) + "</b><span>" + esc(pr.source + (pr.currency === "USD" ? "" : " €" + (pr.cents / 100).toFixed(2))) + ", from TCGdex</span></div>"
         : '<p class="ac-rar">TCGdex has no price for this card yet.</p>') +
-      (own ? '<p class="ac-ownnote">You own <b>' + own + "</b>. Adding more stacks with the copies you have.</p>" : "") +
+      (own ? '<p class="ac-ownnote">You own <b>' + own + "</b>" + (wait ? " and <b>" + wait + "</b> more " + (wait === 1 ? "is" : "are") + " on your list" : "") + ". Adding more stacks with the copies you have.</p>"
+        : wait ? '<p class="ac-ownnote"><b>' + wait + "</b> on your list, not saved yet.</p>" : "") +
       '<div class="ac-f"><span>Printing</span><div class="ac-pills" role="group" aria-label="Printing">' + prints.map(function (p, i) {
         return '<button type="button" data-p-print="' + i + '" aria-pressed="' + (i === st.print) + '">' + esc(p.label) + "</button>";
       }).join("") + "</div></div>" +
@@ -242,7 +375,8 @@
           '<label class="ac-f ac-notes"><span>Notes (optional)</span><input data-p-notes maxlength="200" placeholder="e.g. corner whitening" autocomplete="off" value="' + esc(st.notes) + '"></label>') +
       '<div class="ac-acts">' + acts + '</div><p class="ac-msg' + (st.err ? " err" : "") + '" role="status">' + esc(st.msg) + "</p>";
   }
-  // o: back (a backdrop shown with the panel), empty (HTML with no card), onAdded(cardId, result), onClose(cardId)
+  // o: back (a backdrop shown with the panel), empty (HTML with no card), list (true: add to the list; else save at once),
+  // onAdded(cardId, result), onClose(cardId)
   function makePanel(host, o) {
     var st = null;
     function draw() {
@@ -256,6 +390,12 @@
     function add() {
       if (!st || st.busy) return;
       var s = st, c = s.card, p = c.printings[s.print] || c.printings[0];
+      if (o.list) {
+        s.msg = "On your list: ×" + s.qty + " " + s.cond + " · " + p.label + "."; s.err = false;
+        toList(c, p, s.cond, s.qty, s.notes);
+        s.qty = 1; s.notes = ""; draw(); paintResults();
+        return;
+      }
       s.busy = true; s.msg = ""; s.err = false; draw();
       api("POST", "/api/collection/entries", { cardId: c.id, printing: p.key, condition: s.cond, qty: s.qty, notes: s.notes })
         .then(function (r) {
@@ -301,7 +441,7 @@
   }
 
   // ---- the tab ----
-  var SUBL = "Find a card, pick how many and in what condition, and it joins your binder. Tap a card\u2019s heart to put it on your Wishlist instead.";
+  var SUBL = "Tap + on a card to put a Near Mint copy on your list, or open the card to pick its printing, condition and how many. Cards on the list are saved to your binder together. Tap a card\u2019s heart to put it on your Wishlist instead.";
   function show() {
     if (drawn !== up) shell();
     else paintResults();
@@ -325,6 +465,7 @@
         '<label class="ac-sort"><span>Rarity</span><select name="rarity" aria-label="Rarity">' + optionsHTML(RARITIES) + "</select></label>" +
         '<button type="button" class="ac-toggle" id="acHide" aria-pressed="' + hideOwned + '">Hide cards I own</button></div></form>' +
         '<div data-addbanner>' + banner() + "</div>" +
+        '<section class="al" id="acList" aria-label="Cards waiting to be saved" hidden></section>' +
         '<div class="ac-body"><div class="ac-results"><p id="addStatus" class="add-status" role="status"></p><div id="addResults" class="ac-grid"></div><div id="acMore"></div></div>' +
         '<aside class="ac-panel" id="acPanel" aria-label="Add this card"></aside></div><div class="ac-back" id="acBack"></div>'
         : '<div class="empty-msg"><p>Adding cards needs the local server. Run <code>python3 scripts/serve.py</code> and open <code>http://127.0.0.1:8123</code>.</p></div>') +
@@ -332,14 +473,14 @@
     if (!up) { main = null; return; }
     var f = $("addForm");
     f.elements.q.value = q.name; f.elements.number.value = q.number; f.elements.sort.value = q.sort; f.elements.rarity.value = q.rarity;
-    main = makePanel($("acPanel"), { back: $("acBack"), empty: '<p class="ac-empty">Pick a card to choose its printing and condition, then add it.</p>',
+    main = makePanel($("acPanel"), { back: $("acBack"), list: true, empty: '<p class="ac-empty">Pick a card to choose its printing and condition, then add it. For Near Mint, just tap its +.</p>',
       onWish: paintResults,
       onClose: function (id) {
         paintResults();
         var t = $("addResults").querySelector('[data-pick="' + cssq(id) + '"]'); if (t) t.focus({ preventScroll: true });
       } });
     $("acBack").addEventListener("click", function () { main.close(); });
-    paintSetBtn(); paintResults();
+    paintSetBtn(); paintList(); paintResults();
   }
   if (view) {
     view.addEventListener("submit", function (ev) { if (ev.target.id === "addForm") { ev.preventDefault(); closePicker(false); search(0); } });
@@ -352,15 +493,21 @@
     });
     view.addEventListener("click", function (ev) {
       var t = ev.target, b;
+      if (t.closest("#acList")) { listClick(t); return; }
       if (t.closest("#acSet")) { if (pop) closePicker(true); else openPicker(); return; }
       if ((b = t.closest("[data-set]"))) { chooseSet(b.getAttribute("data-set"), b.getAttribute("data-name")); return; }
       if ((b = t.closest("[data-wish]")) && VB.wishlist) {   // a tile's heart: Wishlist on or off, without opening the card
         var wid = b.getAttribute("data-wish"), wc = shown.filter(function (x) { return x.id === wid; })[0];
         if (!wc) return;
-        VB.wishlist.toggle(wishItem(wc, ""));
-        b.outerHTML = heartHTML(wc);
-        var nb = view.querySelector('[data-wish="' + cssq(wid) + '"]'); if (nb) nb.focus({ preventScroll: true });
+        VB.wishlist.toggle(wishItem(wc, "")); paintResults();
         if (main && main.card() && main.card().id === wid) main.refresh();   // the open panel's heart too
+        return;
+      }
+      if ((b = t.closest("[data-plus]"))) {   // one Near Mint copy on the list, without opening the card
+        var aid = b.getAttribute("data-plus"), ac = shown.filter(function (x) { return x.id === aid; })[0];
+        if (!ac) return;
+        tapped[aid] = 1; toList(ac, ac.printings[0], "NM", 1, "");
+        paintResults(); if (main) main.refresh();
         return;
       }
       if ((b = t.closest("[data-insp]"))) {
@@ -374,7 +521,7 @@
         return;
       }
       if (t.closest("[data-more]")) { search(shown.length); return; }
-      if ((b = t.closest("#acHide"))) { hideOwned = !hideOwned; b.setAttribute("aria-pressed", hideOwned); paintResults(); }
+      if ((b = t.closest("#acHide"))) { hideOwned = !hideOwned; tapped = {}; b.setAttribute("aria-pressed", hideOwned); paintResults(); }
     });
     view.addEventListener("keydown", function (ev) {
       if (!pop || !pop.contains(ev.target)) return;
@@ -444,9 +591,10 @@
     VB.go("add");
   }
   VB.manage = { up: function () { return up; }, save: patch, remove: remove, quickAdd: quickAdd, openAdd: openAdd, banner: banner, paint: paint, updated: updated };
-  VB.registerTab("add", "addView", show, "add");
+  VB.registerTab("add", "addView", show, "add", function () { flush(true); });   // leaving: save what's on the list
   api("GET", "/api/health").then(function () { up = true; }).catch(function () {}).then(function () {
     if (!view.hidden) show();
+    paintList(); flush(true);   // cards a closed page left on the list
     if (up && VB.cardRender && !$("cardView").hidden) VB.cardRender();  // the card page drew before we knew editing works
     if (up && VB.completion && !$("completionView").hidden) VB.completion.render();  // same for the + buttons
   });

@@ -1,7 +1,7 @@
 """The website's API Lambda. Same routes as scripts/serve.py (so add.js works unchanged), plus account, upload and admin routes.
 
     GET    /api/health                               no sign-in
-    GET    /api/me                                   groups, daily limits, build state
+    GET    /api/me                                   groups, daily limits (uploads, JustTCG requests), build state
     GET    /api/build/status
     GET    /api/collection/view                      {"url"}: a short presigned link to this user's binder-data.js
     POST   /api/collection/upload  {"filename", "csv"}   replace the collection with a PriceCharting export (USER: counts as a refresh)
@@ -10,6 +10,7 @@
     GET    /api/catalog/card?id=                     one card by TCGdex id, shaped like a search result
     GET    /api/catalog/set-images?set=              images for a set's cards that TCGdex has none for
     POST   /api/collection/entries {"cardId", "condition", "qty", "notes", "printing"}
+    POST   /api/collection/entries/bulk {"cards": [up to 20 of those]}   one build prices them together, in one JustTCG request
     PATCH  /api/collection/entries/<row key>  {"condition"?, "qty"?}
     DELETE /api/collection/entries/<row key>
     GET    /api/binders  /  PUT /api/binders {"store"}   My Binders, saved per user
@@ -47,7 +48,7 @@ from typing import Any, Callable, Dict, Optional
 from . import SCRIPTS, auth, csvupload, friends, keys
 from .trades import Trades
 from .builds import Builds
-from .limits import DailyLimits
+from .limits import DailyLimits, Usage as DayUsage
 from .rest import HttpError, Request, error, respond
 from .settings import Settings
 from .storage import Conflict
@@ -79,7 +80,7 @@ class App:
         self.secrets, self.request = secrets, request
         self.usage = Usage(objects, clock)
         self.builds = Builds(table, invoker, clock)
-        self.limits = DailyLimits(table, {"refresh": settings.refresh_daily_limit, "change": settings.change_daily_limit}, clock)
+        self.limits = DailyLimits(table, {"refresh": settings.refresh_daily_limit, "trade": settings.trade_daily_limit}, clock)
         self.trades = Trades(table, objects, directory, self.builds, self.limits, clock)
         self.catalog_cache = catalog_cache or os.path.join(tempfile.gettempdir(), "vb-catalog")
 
@@ -113,7 +114,7 @@ class App:
             auth.require_admin(p)   # everyone else gets the nightly refresh
             req.json(JSON_LIMIT)
             self.limits.consume(p, "refresh")
-            return {"build": self.builds.request(p.sub, "full", "manual"), "limits": self._limits(p)}
+            return {"build": self._build(p, "full", "manual"), "limits": self._limits(p)}
         if (m, path) == ("GET", "/api/catalog/search"):
             q = req.query
             try:
@@ -132,6 +133,9 @@ class App:
             b = req.json(JSON_LIMIT)
             return self.change(p, lambda svc: svc.add(b.get("cardId", ""), b.get("condition"), b.get("qty", 1),
                                                       str(b.get("notes") or ""), b.get("printing") or None))
+        if (m, path) == ("POST", ENTRIES + "bulk"):
+            cards = req.json(JSON_LIMIT).get("cards")
+            return self.change(p, lambda svc: svc.add_many(cards))
         if path.startswith(ENTRIES) and m in ("PATCH", "DELETE"):
             key = urllib.parse.unquote(path[len(ENTRIES):])
             if m == "PATCH":
@@ -199,8 +203,24 @@ class App:
         raise HttpError(404, "no such route")
 
     # ---- account ----
-    def _limits(self, p: auth.Principal) -> dict:
-        return {k: u.to_json() for k, u in self.limits.usage(p).items()}
+    def _limits(self, p: auth.Principal, spent: Optional[Dict[str, int]] = None) -> dict:
+        """Today's counts against the limits. "requests" is JustTCG requests; it's left out when the log can't be read.
+        spent: every user's requests today, when the caller has them already."""
+        out = {k: u.to_json() for k, u in self.limits.usage(p).items()}
+        spent = self._spent() if spent is None else spent
+        if spent is not None:
+            out["requests"] = DayUsage(spent.get(p.sub, 0), None if p.is_admin else self.s.request_daily_limit).to_json()
+        return out
+
+    def _spent(self) -> Optional[Dict[str, int]]:
+        try:
+            return self.usage.spent_today()
+        except Exception:   # a count for display: never fails the request it comes with
+            traceback.print_exc()
+            return None
+
+    def _build(self, p: auth.Principal, mode: str, trigger: str = "") -> dict:
+        return self.builds.request(p.sub, mode, trigger, unlimited=p.is_admin)
 
     def me(self, p: auth.Principal) -> dict:
         try:
@@ -218,7 +238,7 @@ class App:
             return {"url": self.objects.presign(key, self.s.view_url_seconds), "builtAt": blob.modified}
         status = self.builds.status(p.sub)
         if status["state"] != "running":   # a new account: build the empty page (no price requests)
-            status = self.builds.request(p.sub, "change")
+            status = self._build(p, "change")
         return {"url": None, "build": status}
 
     def upload(self, p: auth.Principal, body: dict) -> dict:
@@ -232,7 +252,7 @@ class App:
             raise HttpError(409, "an upload is already in progress; try again in a moment") from None
         self.objects.put(keys.collection(p.sub), data, "text/csv; charset=utf-8")
         self.table.fill_start(p.sub, stamp, int(self.clock()))   # look for every missing image after the build
-        return {"rows": up.rows, "cards": up.cards, "sets": up.sets, "build": self.builds.request(p.sub, "full", "upload"),
+        return {"rows": up.rows, "cards": up.cards, "sets": up.sets, "build": self._build(p, "full", "upload"),
                 "limits": self._limits(p)}
 
     def save_binders(self, p: auth.Principal, body: dict) -> dict:
@@ -268,7 +288,6 @@ class App:
         return serve.make_service(csv_path, ids_path, self.catalog_cache, SimpleNamespace(request=on_change))
 
     def change(self, p: auth.Principal, op: Callable[[Any], dict]) -> dict:
-        self.limits.check(p, "change")
         with tempfile.TemporaryDirectory(prefix="vb-") as tmp:
             csv_path, ids_path = os.path.join(tmp, "collection.csv"), os.path.join(tmp, "tcgplayer_ids.json")
             cur, ids = self.objects.get(keys.collection(p.sub)), self.objects.get(keys.SHARED_IDS)
@@ -293,15 +312,15 @@ class App:
                     new_ids = f.read()
                 if new_ids != ids_before:
                     self.objects.put(keys.SHARED_IDS, new_ids, "application/json")
-            self.limits.consume(p, "change")
-            return {**result, "build": self.builds.request(p.sub, "change")}
+            return {**result, "build": self._build(p, "change")}
 
     # ---- admin ----
     def list_users(self, p: auth.Principal) -> dict:
         users = sorted(self.directory.list_users(), key=lambda u: (u.get("email") or u["username"]).lower())
+        spent = self._spent()   # one read of the log for everyone
         for u in users:   # today's counts vs. limits; ADMIN shows limit null (unlimited)
             who = auth.Principal(u["sub"], u["username"], frozenset(u.get("groups") or ()))
-            u["usage"] = self._limits(who)
+            u["usage"] = self._limits(who, spent)
         return {"users": users, "me": p.sub, "day": self.limits.day()}
 
     def _justtcg_keys(self, strict: bool = True) -> Dict[str, str]:

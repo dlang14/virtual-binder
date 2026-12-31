@@ -92,12 +92,12 @@ Collection edits use S3 conditional writes (`If-Match` / `If-None-Match`), so tw
 
 ## 7. Limits and admin usage view
 
-| Group | Refreshes a day | Card changes a day |
+| Group | Refreshes a day | JustTCG requests a day |
 | --- | --- | --- |
-| `USER` | 3 CSV uploads (`REFRESH_DAILY_LIMIT`). **Refresh prices** is admin-only | 100 (`CHANGE_DAILY_LIMIT`) |
+| `USER` | 3 CSV uploads (`REFRESH_DAILY_LIMIT`). **Refresh prices** is admin-only | 65 (`REQUEST_DAILY_LIMIT`), not counting the nightly refresh |
 | `ADMIN` | unlimited (still counted) | unlimited (still counted) |
 
-Counters reset at midnight UTC. The increment is conditional, so two requests at once can't both take the last one, and a request that fails validation costs nothing. The Admin tab shows each user's counts for today against their limits, with **Unlimited** for admins.
+Counters reset at midnight UTC. The increment is conditional, so two requests at once can't both take the last one, and a request that fails validation costs nothing. JustTCG requests have no counter of their own: they're summed from the usage log, and the builder caps each build at what the user has left (its builds run one at a time), so a change is always saved and only its prices wait. Trade offers are capped at 100 a day. The Admin tab shows each user's counts for today against their limits, with **Unlimited** for admins.
 
 It also shows JustTCG usage under the app's one key: JustTCG's own daily and monthly counters (the billing-month meter, for example 66/1000) as last reported, and the app's log per user and trigger. A "request" is one HTTP call (up to 20 cards on the free tier). Only runs that sent at least one request are logged, so a 0-request nightly does not appear. **Check now** is logged as one app request; JustTCG may not count `GET /v1/games` against its billing meter. Viewing the tab costs no JustTCG request.
 

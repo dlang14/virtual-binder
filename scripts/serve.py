@@ -11,6 +11,7 @@ never your CSV or cache. The routes are thin wrappers over manage.CollectionServ
     GET    /api/catalog/search?q=&set=&setId=&number=&sort=newest|oldest|price_desc|price_asc&rarity=&offset=&limit=
     GET    /api/catalog/card?id=                     one card by TCGdex id, shaped like a search result
     POST   /api/collection/entries            {"cardId", "condition", "qty", "notes", "printing"}
+    POST   /api/collection/entries/bulk       {"cards": [up to 20 of those]}: one write, one rebuild, one answer per card
     PATCH  /api/collection/entries/<row key>  {"condition"?, "qty"?}
     DELETE /api/collection/entries/<row key>
     GET    /api/build/status                  the page rebuild that follows each change
@@ -34,7 +35,9 @@ ENTRIES = "/api/collection/entries/"
 BUILD = os.path.join(ROOT, "scripts", "build.py")
 PENDING = re.compile(r"(\d+) row\(s\) wait on a price")
 # After a change: price only cards never priced before, and cap the requests, so one add never costs a collection refresh.
-AFTER_CHANGE = ["--price-new-only", "--max-justtcg-requests", "3", "--max-pkmnprices-requests", "3"]
+# Searches (cards TCGdex has no TCGplayer id for) run before the batch that prices up to 20 cards, so they may spend at most
+# two of the three: a few such cards in a bulk add must not leave the rest of it without a price.
+AFTER_CHANGE = ["--price-new-only", "--max-justtcg-requests", "3", "--max-justtcg-searches", "2", "--max-pkmnprices-requests", "3"]
 
 
 def cached_fetcher(cache_dir):
@@ -126,7 +129,7 @@ def make_handler(service, web_root=ROOT, rebuilder=None):
 
         def read_json(self):
             n = int(self.headers.get("Content-Length") or 0)
-            if n > 10_000:
+            if n > 64_000:   # a bulk add of 20 cards with long notes; the hosted API has the same limit
                 raise ServiceError(413, "request too large")
             try:
                 body = json.loads(self.rfile.read(n) or b"{}")
@@ -153,6 +156,8 @@ def make_handler(service, web_root=ROOT, rebuilder=None):
             if (method, url.path) == ("POST", ENTRIES.rstrip("/")):
                 return service.add(body.get("cardId", ""), body.get("condition"), body.get("qty", 1), str(body.get("notes") or ""),
                                    body.get("printing") or None)
+            if (method, url.path) == ("POST", ENTRIES + "bulk"):
+                return service.add_many(body.get("cards"))
             if url.path.startswith(ENTRIES):
                 key = urllib.parse.unquote(url.path[len(ENTRIES):])
                 if method == "PATCH":
