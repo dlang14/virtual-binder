@@ -302,6 +302,28 @@ class BuildLookups(unittest.TestCase):
         self.assertIsNone(self.tcgp({**row(), "console": "Pokemon Japanese Test"}))
         self.assertIsNone(self.tcgp(row(match_id=None)))
 
+    def test_tcgplayer_image_by_the_id_the_row_was_priced_by_when_tcgdex_has_none(self):
+        real_state = build.image_state
+        self.addCleanup(setattr, build, "image_state", real_state)
+        build.image_state = lambda url: FOUND
+        def priced(e, **price):
+            return {**e, "price": {"state": "priced", "pid": "709969", **price}}
+        def pid_of(res):
+            return res and res[1] and res[1]["thumb"].split("/")[-1].split("_")[0]
+        self.answers["tcgdex.net/v2/en/cards/tst-1"] = {"name": "Testmon"}   # no image and no TCGplayer id
+        self.assertEqual(pid_of(self.tcgp(priced(row()))), "709969")
+        self.assertEqual(pid_of(self.tcgp(priced(row(), state="kept"))), "709969")
+        self.assertEqual(pid_of(self.tcgp(priced(row(match_id=None)))), "709969")   # a card TCGdex's set list doesn't have yet
+        for doubtful in ({"unverified": ["name"]}, {"state": "kept", "unverified": ["number"]}, {"state": "fallback"}, {"state": "none"}, {"pid": None}):
+            self.assertEqual(self.tcgp(priced(row(), **doubtful)), (MISS, None), doubtful)   # never another card's picture
+        self.assertIsNone(self.tcgp(priced(row(match_id=None), unverified=["name"])))
+        self.assertIsNone(self.tcgp({**priced(row()), "console": "Pokemon Japanese Test"}))
+        self.answers["tcgdex.net/v2/en/cards/tst-1"] = {"variants_detailed": [{"type": "holo", "thirdParty": {"tcgplayer": 713267}}]}
+        self.assertEqual(pid_of(self.tcgp(priced(row()))), "713267")   # TCGdex's own id first
+        del self.answers["tcgdex.net/v2/en/cards/tst-1"]   # TCGdex is down
+        self.assertEqual(pid_of(self.tcgp(priced(row()))), "709969")
+        self.assertEqual(self.tcgp(priced(row(), state="none")), (FAILED, None))
+
     def test_pricecharting_answers(self):
         for photo, want in (({"img": "1600.jpg", "thumb": "240.jpg", "page": "p", "status": 200}, FOUND),
                             ({"img": None, "status": 200}, MISS), ({"img": None, "status": 404}, MISS),
