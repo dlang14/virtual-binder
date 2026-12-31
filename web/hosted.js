@@ -290,13 +290,16 @@
 
 
   // ---- Friends tab: live read-only view of other users' shared binders ----
-  var friendState = { key: null, data: null, at: 0, req: 0, bound: false };
+  var friendState = { key: null, data: null, at: 0, req: 0, bound: false, filters: noFilters(), rows: [] };
   function friends(arg) {
     var v = $("friendsView"); if (!v) return;
     if (!friendState.bound) {
       friendState.bound = true;
-      window.VB.bindPager(v, function () { return friendState.at; }, function (at) { friendState.at = at; renderFriendBinder(); });
+      window.VB.bindPager(v, function () { return friendState.at; }, function (at) { friendState.at = at; paintFriend(); });
+      v.addEventListener("input", function (ev) { if (ev.target.id === "ffQ") filterFriend("q", ev.target.value); });
+      v.addEventListener("change", function (ev) { var k = ev.target.getAttribute("data-ff"); if (k) filterFriend(k, ev.target.value); });
       v.addEventListener("click", function (ev) {
+        if (ev.target.closest("[data-ffclear]")) { clearFriendFilters(); return; }
         var wb = ev.target.closest("[data-fwish]");
         if (wb && friendState.data && window.VB && window.VB.wishlist) {
           var idx = +wb.getAttribute("data-fwish"), it = (friendState.data.binder.items || [])[idx];
@@ -326,7 +329,7 @@
       loadFriendBinder(oid, bid, arg, !!keep);
       return;
     }
-    friendState.key = null; friendState.data = null; friendState.at = 0;
+    friendState.key = null; friendState.data = null; friendState.at = 0; friendState.filters = noFilters();
     loadFriendList();
   }
   function friendCovers(list) {
@@ -376,7 +379,7 @@
     var v = $("friendsView"), seq = ++friendState.req;
     friendState.key = key;
     if (!silent) {
-      friendState.data = null; friendState.at = 0;
+      friendState.data = null; friendState.at = 0; friendState.filters = noFilters();
       v.innerHTML = '<nav class="crumb"><a href="#friends" data-go="friends">Friends</a><span>/</span><b>Loading…</b></nav><p class="muted">Loading shared binder…</p>';
     }
     api("GET", "/api/friends/binders/" + encodeURIComponent(oid) + "/" + encodeURIComponent(bid)).then(function (data) {
@@ -390,6 +393,89 @@
       v.innerHTML = '<nav class="crumb"><a href="#friends" data-go="friends">Friends</a><span>/</span><b>Unavailable</b></nav>' +
         '<div class="bempty"><h2>Binder unavailable</h2><p>' + esc(msg) + '</p><p><button type="button" class="btn primary" data-go="friends">Back to Friends\u2019 Binders</button></p></div>';
     });
+  }
+  // ---- filters for the open shared binder: search, set, type, rarity and condition, with the controls and matching My
+  // Binders' tray uses (binders.js). They only choose which of the cards already sent here are drawn: nothing is asked of
+  // the server, and the friend's pages stay as they are. A menu shows only when it would leave some cards out, so what
+  // wasn't shared (conditions come with the prices) or isn't known (a Wishlist has no types or rarities) has no menu.
+  var FRIEND_MENUS = [["set", "Set", "All sets"], ["type", "Type", "All types"], ["rarity", "Rarity", "Any rarity"], ["cond", "Condition", "Any condition"]];
+  function noFilters() { return { q: "", set: "", type: "", rarity: "", cond: "" }; }
+  function friendMenusOn() { return FRIEND_MENUS.filter(function (m) { return friendState.filters[m[0]]; }); }
+  function filtering() { return !!(friendState.filters.q.trim() || friendMenusOn().length); }
+  // Every filled pocket in the binder's order, with where it sits (p, s); for a Wishlist, its items (i).
+  function friendRows(b) {
+    if (b.isWishlist) return (b.items || []).map(function (it, i) {
+      return { i: i, c: { name: it.name, number: it.number, variant: it.printing, console: it.setId || it.setName, setName: it.setName || it.setId || "Unknown set" } };
+    });
+    var out = [];
+    b.pages.forEach(function (pg, p) { pg.forEach(function (slot, s) { if (slot) out.push({ p: p, s: s, slot: slot, c: slot.card || null }); }); });
+    return out;
+  }
+  function friendCond(c) { return c.graded ? "graded" : "price" in c ? (c.price && c.price.cond) || "" : "raw"; }
+  function friendHas(c, k, v) {
+    return k === "set" ? c.console === v : k === "type" ? window.VB.binders.isType(c, v) : k === "rarity" ? String(c.rarity || "").toLowerCase() === v : friendCond(c) === v;
+  }
+  function friendOptions(k, cards) {
+    var VB = window.VB, seen = {}, by = function (x, y) { return x[1].localeCompare(y[1]); };
+    if (k === "type") return VB.binders.typeFilters.map(function (t) { return [t, t]; });
+    if (k === "cond") return [["raw", "Ungraded"]].concat(Object.keys(VB.WEAR).map(function (w) { return [w, VB.WEAR[w]]; }), [["graded", "Graded"]]);
+    cards.forEach(function (c) { var v = k === "set" ? c.console : String(c.rarity || "").toLowerCase(); if (v && !seen[v]) seen[v] = k === "set" ? c.setName : c.rarity; });
+    return Object.keys(seen).map(function (v) { return [v, seen[v]]; }).sort(by);
+  }
+  function friendFilterBar(b) {
+    var VB = window.VB, f = friendState.filters, rows = friendState.rows = friendRows(b);
+    var cards = rows.filter(function (r) { return r.c; }).map(function (r) { return r.c; });
+    var menus = FRIEND_MENUS.map(function (m) {
+      var k = m[0], some = false, opts = friendOptions(k, cards).filter(function (o) {
+        var n = cards.filter(function (c) { return friendHas(c, k, o[0]); }).length;
+        if (n && n < cards.length) some = true;
+        return n;
+      });
+      // The binder is live: a choice the friend's last card for has gone goes back to "all" instead of hiding everything.
+      if (!some || !opts.some(function (o) { return o[0] === f[k]; })) f[k] = "";
+      return some ? VB.selectPill(m[1], 'id="ff-' + k + '" data-ff="' + k + '" aria-label="' + m[1] + '"', [["", m[2]]].concat(opts), f[k]) : "";
+    }).join("");
+    if (!cards.length) { friendState.filters = noFilters(); return ""; }
+    return '<div class="vb-filters" role="search" aria-label="Filter these cards">' + VB.searchPill("ffQ", b.isWishlist ? "Find in wishlist" : "Find in binder", f.q) + menus +
+      '<div class="vb-fstat"><span id="ffCount" role="status"></span><button type="button" class="btn" id="ffClear" data-ffclear hidden>Clear filters</button></div></div>';
+  }
+  function friendShown() {
+    var VB = window.VB, f = friendState.filters, q = f.q.trim().toLowerCase(), menus = friendMenusOn();
+    return friendState.rows.filter(function (r) {
+      if (r.c) return (!q || VB.binders.hayOf(r.c, r.c.setName).indexOf(q) >= 0) && menus.every(function (m) { return friendHas(r.c, m[0], f[m[0]]); });
+      var k = r.slot.dex && VB.DEX[r.slot.dex - 1];   // a placeholder is only a species: a search can find it, a menu can't
+      return !!(k && q && !menus.length && (k.name + " #" + k.dex).toLowerCase().indexOf(q) >= 0);
+    });
+  }
+  function friendCount(rows, b, showPrices) {
+    var el = $("ffCount"), btn = $("ffClear"); if (!el) return;
+    var on = filtering(), all = friendState.rows.filter(function (r) { return r.c; }).length, mine = rows.filter(function (r) { return r.c; });
+    var sum = mine.reduce(function (a, r) { return a + (b.isAllCards ? r.c.valueCents || r.c.unitCents || 0 : r.c.unitCents || 0); }, 0);   // as the binder's own total counts copies (friends.py)
+    var text = on ? mine.length + " of " + all + " card" + (all === 1 ? "" : "s") + " match" + (mine.length === 1 ? "es" : "") + (showPrices && mine.length ? " · " + window.VB.money(sum) : "") : "";
+    if (el.textContent !== text) el.textContent = text;
+    btn.hidden = !on;
+  }
+  function noMatchHTML(what) { return '<p class="empty-msg">Nothing in this ' + what + " matches " + (friendMenusOn().length ? "those filters" : "that search") + '. <button type="button" class="link" data-ffclear>Clear filters</button></p>'; }
+  // Redraws the page, keeping the cursor in the search box or menu someone is using (a reopened binder reloads behind them).
+  function redrawFriend(v, html) {
+    var f = document.activeElement, id = f && v.contains(f) ? f.id : "", from = id === "ffQ" ? f.selectionStart : null, to = id === "ffQ" ? f.selectionEnd : null;
+    v.innerHTML = html;
+    var el = id ? $(id) : null; if (!el) return;
+    el.focus({ preventScroll: true });
+    if (from != null && el.setSelectionRange) el.setSelectionRange(from, to);
+  }
+  function filterFriend(k, value) {
+    friendState.filters[k] = value; friendState.at = 0; paintFriend();
+  }
+  function clearFriendFilters() {
+    friendState.filters = noFilters(); friendState.at = 0;
+    FRIEND_MENUS.forEach(function (m) { if ($("ff-" + m[0])) $("ff-" + m[0]).value = ""; });
+    if ($("ffQ")) { $("ffQ").value = ""; $("ffQ").focus({ preventScroll: true }); }
+    paintFriend();
+  }
+  function paintFriend() {
+    if (!friendState.data) return;
+    if (friendState.data.binder.isWishlist) paintFriendWishlist(); else paintFriendPages();
   }
   function friendSlotHTML(slot, p, s, showPrices) {
     var VB = window.VB;
@@ -458,17 +544,18 @@
   }
   function renderFriendWishlist(v, data) {
     var VB = window.VB, W = VB.wishlist, b = data.binder, items = b.items || [];
-    var showPrices = !!b.sharePrices, color = "#C2185B";
+    var showPrices = !!b.sharePrices, color = "#C2185B", bar = friendFilterBar(b);
     var thumb = b.cover && b.cover[0] ? (b.cover[0].thumb || b.cover[0].img) : "";
     var who = data.ownerEmail && data.ownerEmail !== data.ownerName ? data.ownerName + " (" + data.ownerEmail + ")" : data.ownerName;
-    v.innerHTML = '<nav class="crumb"><a href="#friends" data-go="friends">Friends</a><span>/</span><span>' + (data.mine ? "Your shared binders" : esc(data.ownerName)) + "</span><span>/</span><b>Wishlist</b></nav>" +
+    redrawFriend(v, '<nav class="crumb"><a href="#friends" data-go="friends">Friends</a><span>/</span><span>' + (data.mine ? "Your shared binders" : esc(data.ownerName)) + "</span><span>/</span><b>Wishlist</b></nav>" +
       '<div class="bhead"><div class="bh-l"><span class="bthumb wthumb" style="--bc:' + color + '">' +
       (thumb ? '<img src="' + esc(thumb) + '" alt="">' : (W ? '<span class="wthumb-ic">' + W.heartSvg(true) + "</span>" : "")) + "</span>" +
       '<div><h1 class="title">Wishlist <span class="vb-ro-badge">Read-only</span></h1><p class="subl" id="fwishSub">' + esc(friendWishSub(items, showPrices, who, data.mine)) + "</p></div></div>" +
-      '<div class="bh-r"><button type="button" class="btn" data-go="friends">All shared binders</button></div></div>' +
-      (items.length
-        ? '<div class="cgrid wgrid" id="fwishGrid">' + items.map(function (it, i) { return friendWishCardHTML(it, i, showPrices); }).join("") + "</div>"
-        : '<div class="bempty"><h2>Wishlist is empty</h2><p>' + (data.mine ? "Your" : esc(data.ownerName) + "’s") + " wishlist has no cards yet.</p></div>");
+      '<div class="bh-r"><button type="button" class="btn" data-go="friends">All shared binders</button></div></div>' + bar +
+      (items.length ? '<div id="ffBody"></div>'
+        : '<div class="bempty"><h2>Wishlist is empty</h2><p>' + (data.mine ? "Your" : esc(data.ownerName) + "’s") + " wishlist has no cards yet.</p></div>"));
+    paintFriendWishlist();
+    var repaint = function () { var s = $("fwishSub"); if (s) s.textContent = friendWishSub(items, showPrices, who, data.mine); paintFriendWishlist(); };
     if (showPrices && items.length && W) {
       var seq = ++friendWishSeq;
       W.getEurUsdRate().then(function (fx) {
@@ -477,12 +564,7 @@
         var need = items.filter(function (it) {   // a nightly price still needs a picture when the item has none
           return (!friendNightly(it) || !it.image) && (W.needsFetch ? W.needsFetch(it.id) : !W.cachedPrice(it.id));
         });
-        if (!need.length) {
-          var s = $("fwishSub"), g = $("fwishGrid");
-          if (s) s.textContent = friendWishSub(items, showPrices, who, data.mine);
-          if (g) g.innerHTML = items.map(function (it, i) { return friendWishCardHTML(it, i, showPrices); }).join("");
-          return;
-        }
+        if (!need.length) { repaint(); return; }
         var i = 0, workers = [];
         for (var k = 0; k < Math.min(6, need.length); k++) {
           workers.push((function next() {
@@ -490,9 +572,7 @@
             var it = need[i++];
             return W.fetchCardPrice(it.id).then(function () {
               if (seq !== friendWishSeq) return;
-              var s = $("fwishSub"), g = $("fwishGrid");
-              if (s) s.textContent = friendWishSub(items, showPrices, who, data.mine);
-              if (g) g.innerHTML = items.map(function (it2, idx) { return friendWishCardHTML(it2, idx, showPrices); }).join("");
+              repaint();
               return next();
             });
           })());
@@ -500,6 +580,12 @@
         return Promise.all(workers);
       });
     }
+  }
+  function paintFriendWishlist() {
+    var body = $("ffBody"), b = friendState.data && friendState.data.binder; if (!body || !b || !b.isWishlist) return;
+    var rows = friendShown();
+    friendCount(rows, b, false);
+    body.innerHTML = rows.length ? '<div class="cgrid wgrid">' + rows.map(function (r) { return friendWishCardHTML(b.items[r.i], r.i, !!b.sharePrices); }).join("") + "</div>" : noMatchHTML("wishlist");
   }
   function openFriendWishZoom(it, data) {
     var VB = window.VB, W = VB.wishlist, showPrices = !!(data.binder && data.binder.sharePrices);
@@ -538,22 +624,35 @@
     var v = $("friendsView"), data = friendState.data;
     if (!v || !data) return;
     if (data.binder && data.binder.isWishlist) { renderFriendWishlist(v, data); return; }
-    var VB = window.VB, b = data.binder, n = b.layout === 4 ? 4 : 3, color = VB.colorFor(data.ownerId + ":" + b.id);
-    friendState.at = VB.clampAt(friendState.at, b.pages.length);
-    var showPrices = !!(b.sharePrices && b.valueCents != null);
-    var pages = b.pages.map(function (pg, p) { return pg.map(function (slot, s) { return friendSlotHTML(slot, p, s, showPrices); }); });
+    var VB = window.VB, b = data.binder, color = VB.colorFor(data.ownerId + ":" + b.id);
+    var showPrices = friendPrices(b), bar = friendFilterBar(b);
     var thumb = b.cover && b.cover[0] ? (b.cover[0].thumb || b.cover[0].img) : "";
     var who = data.ownerEmail && data.ownerEmail !== data.ownerName ? data.ownerName + " (" + data.ownerEmail + ")" : data.ownerName;
-    v.innerHTML = '<nav class="crumb"><a href="#friends" data-go="friends">Friends</a><span>/</span><span>' + (data.mine ? "Your shared binders" : esc(data.ownerName)) + "</span><span>/</span><b>" + esc(b.name) + "</b></nav>" +
+    redrawFriend(v, '<nav class="crumb"><a href="#friends" data-go="friends">Friends</a><span>/</span><span>' + (data.mine ? "Your shared binders" : esc(data.ownerName)) + "</span><span>/</span><b>" + esc(b.name) + "</b></nav>" +
       '<div class="bhead"><div class="bh-l"><span class="bthumb" style="--bc:' + color + '">' + (thumb ? '<img src="' + esc(thumb) + '" alt="">' : "") + "</span>" +
       '<div><h1 class="title">' + esc(b.name) + ' <span class="vb-ro-badge">Read-only</span></h1><p class="subl">Shared by ' + (data.mine ? "you" : esc(who)) + " · " +
       b.cardCount + " card" + (b.cardCount === 1 ? "" : "s") + (showPrices ? " · " + VB.money(b.valueCents) : "") + " · " + b.pages.length + " page" + (b.pages.length === 1 ? "" : "s") +
       (b.placeholderCount ? " · " + b.placeholderCount + " placeholder" + (b.placeholderCount === 1 ? "" : "s") : "") +
       (b.goneCount ? " · " + b.goneCount + " no longer owned" : "") + "</p></div></div>" +
       '<div class="bh-r">' + (data.mine ? "" : '<button type="button" class="btn primary" data-go="trades/new:' + esc(data.ownerId) + '">Trade with ' + esc(data.ownerName) + "</button>") +
-      '<button type="button" class="btn" data-go="friends">All shared binders</button></div></div>' +
-      '<section class="bpages vb-friend-pages">' + VB.spreadHTML(pages, friendState.at, color, n) +
-      '<p class="caption-line">Read-only view of ' + (data.mine ? "your" : esc(data.ownerName) + "\u2019s") + " binder. Click any card for details.</p></section>";
+      '<button type="button" class="btn" data-go="friends">All shared binders</button></div></div>' + bar + '<section class="bpages vb-friend-pages" id="ffBody"></section>');
+    paintFriendPages();
+  }
+  function friendPrices(b) { return !!(b.sharePrices && b.valueCents != null); }
+  // The pages: the binder's own when nothing is filtered (gaps and all), else the matching cards in the same order, on as
+  // many pages of the same size as they need. A pocket keeps its place in the friend's binder, so a click opens the right card.
+  function paintFriendPages() {
+    var body = $("ffBody"), data = friendState.data; if (!body || !data || data.binder.isWishlist) return;
+    var VB = window.VB, b = data.binder, n = b.layout === 4 ? 4 : 3, showPrices = friendPrices(b), on = filtering(), rows = on ? friendShown() : [];
+    friendCount(rows, b, showPrices);
+    if (on && !rows.length) { body.innerHTML = noMatchHTML("binder"); return; }
+    var pages = on ? VB.chunkPages(rows, n * n, null) : b.pages.map(function (pg, p) { return pg.map(function (slot, s) { return { slot: slot, p: p, s: s }; }); });
+    friendState.at = VB.clampAt(friendState.at, pages.length);
+    var html = pages.map(function (pg, i) {   // only the open pages are drawn
+      return i < friendState.at || i >= friendState.at + VB.perSpread() ? [] : pg.map(function (r) { return friendSlotHTML(r && r.slot, r && r.p, r && r.s, showPrices); });
+    });
+    body.innerHTML = VB.spreadHTML(html, friendState.at, VB.colorFor(data.ownerId + ":" + b.id), n) +
+      '<p class="caption-line">' + (on ? "Only the matching cards, in the order they\u2019re kept in " : "Read-only view of ") + (data.mine ? "your" : esc(data.ownerName) + "\u2019s") + " binder. Click any card for details.</p>";
   }
   function openFriendZoom(c, data) {
     var VB = window.VB, art = c.species && c.species[0] && VB.DEX[c.species[0] - 1] ? VB.DEX[c.species[0] - 1].art : null;

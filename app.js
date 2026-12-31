@@ -140,6 +140,13 @@
       '<input type="search" id="' + id + '" placeholder="' + esc(ph) + '" aria-label="' + esc(ph) + '" value="' + esc(val || "") + '" autocomplete="off"></label>';
   }
 
+  // A labelled menu in the same pill; options are [value, label], attrs the <select>'s own attributes.
+  function selectPill(label, attrs, options, val) {
+    return '<label class="selpill"><span>' + esc(label) + "</span><select " + attrs + ">" + options.map(function (o) {
+      return '<option value="' + esc(o[0]) + '"' + (o[0] === val ? " selected" : "") + ">" + esc(o[1]) + "</option>";
+    }).join("") + "</select></label>";
+  }
+
   // ---- open binder: two pages side by side (one on phones), rings in the gutter, a pager below ----
   var perSpread = function () { return window.innerWidth < 760 ? 1 : 2; };
   function clampAt(at, n) { var per = perSpread(); at = Math.max(0, Math.min(at || 0, n - 1)); return at - at % per; }
@@ -299,7 +306,7 @@
       '<div class="bh-r">' +
       (ac ? '<span class="share-ctl"><label class="share-opt"><input type="checkbox" id="bShareAll"' + (ac.shared ? " checked" : "") + '> Share binder</label>' + (ac.shared ? '<label class="share-opt"><input type="checkbox" id="bShareAllPrices"' + (ac.sharePrices ? " checked" : "") + '> Share prices as well?</label>' : "") + "</span>" : "") +
       searchPill("bFind", "Find in binder", bstate.q) +
-      '<label class="selpill"><span>Sort</span><select id="bSort">' + SORTS.map(function (o) { return '<option value="' + o[0] + '"' + (bstate.sort === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>" +
+      selectPill("Sort", 'id="bSort"', SORTS, bstate.sort) +
       (s && s.completeList ? '<button type="button" class="darkpill' + (bstate.missing ? " on" : "") + '" id="bMissing" aria-pressed="' + bstate.missing + '"><span class="ck" aria-hidden="true">✓</span>Show missing</button>' : "") +
       '</div></div><div id="bBody"></div>';
     renderBinderBody();
@@ -920,7 +927,7 @@
     DEX: DEX, REG: REG, byEntryKey: byEntryKey, byPcId: byPcId, setsByKey: setsByKey, showTab: showTab, go: go,
     pockets: pockets, pocketByKey: byKey, colorFor: colorFor, REGION_COLORS: REGION_COLORS, setSummary: setSummary, allSummary: allSummary, dexSummaries: dexSummaries, regionTiles: regionTiles, totalGot: totalGot,
     dexFace: function (d) { var k = DEX[d - 1]; return k && k.cards.length ? resolve(k).idx : null; }, dexJump: dexJump, pad3: pad3,
-    openBinder: openBinder, searchPill: searchPill, spreadHTML: spreadHTML, chunkPages: chunkPages, bindPager: bindPager, clampAt: clampAt, perSpread: perSpread,
+    openBinder: openBinder, searchPill: searchPill, selectPill: selectPill, spreadHTML: spreadHTML, chunkPages: chunkPages, bindPager: bindPager, clampAt: clampAt, perSpread: perSpread,
     lineChart: lineChart, fmtDate: fmtDate, inspect: inspect, inspectBtn: inspectBtn, bigImg: bigImg,
     // leave (optional) runs when another tab opens over this one
     registerTab: function (tab, viewId, show, hash, leave) { VIEWS[tab] = [viewId]; EXT[tab] = { show: show, hash: hash || tab, leave: leave }; }

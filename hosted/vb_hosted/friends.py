@@ -198,6 +198,8 @@ def _public_card(entry: dict, sets_by_key: Dict[str, dict], include_prices: bool
         "qty": int(entry.get("qty") or 1),
         "images": list(entry.get("images") or ()),
         "species": list(entry.get("species") or ()),
+        "types": list(entry.get("types") or ()),
+        "category": str(entry.get("category") or ""),
         "rarity": str(match.get("rarity") or ""),
         "cardId": str(match.get("id") or ""),
         "setId": str(match.get("set") or ""),

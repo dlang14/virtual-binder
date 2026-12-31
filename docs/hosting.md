@@ -62,6 +62,15 @@ The **Admin** tab reads those, so viewing it costs no JustTCG request. It shows 
 
 Reconciling (per key): JustTCG's monthly counter after each logged run should grow by that run's requests; any extra is shown as usage from outside the app (another script using the same key, for example). A drop in the counter marks a new billing period. "Today" compares JustTCG's daily count with what the app logged before that report.
 
+### Friends
+
+The **Friends** tab (hosted only; `web/hosted.js` and `hosted/vb_hosted/friends.py`) shows the binders other people share, read-only and read fresh from their account each time: My Binders, All cards and the Wishlist, each shared on its own, with or without prices.
+
+- **Filters.** An open binder has a search box (name, number, set, printing, grade, type) and **Set**, **Type**, **Rarity** and **Condition** menus. They run in the browser on the cards the API already sent, so they never change the friend's binder or ask for more of it. The matching cards are packed into binder pages of the same size, in the friend's order; **Clear filters** brings back the binder as they laid it out. A menu shows only when it would leave some cards out.
+- **What isn't shared can't be filtered by.** The API leaves prices out unless the owner shares them, and Near Mint, Lightly Played and so on come with the prices. Without them, Condition offers only Ungraded and Graded, and the matches show no value.
+- A shared **Wishlist** has search and Set only (its cards carry no type, rarity or condition), and stays a card grid.
+- Routes: `GET /api/friends/binders`, `GET /api/friends/binders/<owner>/<id>`.
+
 ### Trades
 
 The **Trades** tab (hosted only; `web/trades.js` and `hosted/vb_hosted/trades.py`) lets people trade cards. Everyone on the site can trade with everyone else.

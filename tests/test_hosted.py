@@ -1155,6 +1155,30 @@ class FriendsBinders(unittest.TestCase):
         for private_field in ("costCents", "notes", "folder", "dateEntered"):
             self.assertNotIn(private_field, card2)
 
+    def test_shared_cards_carry_what_the_friends_tab_filters_by(self):
+        fire = {**self.sample_entry(), "types": ["Fire"], "category": "Pokemon"}
+        item = {**self.sample_entry(key="200|Raw|0", pc_id="200", name="Potion", number="94"), "types": [], "category": "Trainer"}
+        old = self.sample_entry(key="300|Raw|0", pc_id="300", name="Blastoise", number="2")   # a page built without types
+        self.put_view("sub-alice", [fire, item, old])
+        pages = [[{"k": "200|Raw|0"}, None, {"k": "100|Raw|0"}, {"k": "300|Raw|0"}]]
+        from vb_hosted import friends as friends_mod
+        oid = friends_mod.owner_id("sub-alice")
+        for prices in (False, True):
+            self.call("PUT", "/api/binders", {"store": {"version": 1, "active": "b1", "binders": [
+                {"id": "b1", "name": "Mixed", "layout": 3, "shared": True, "sharePrices": prices, "pages": pages},
+            ], "allCards": {"shared": True, "sharePrices": prices}}}, sub="sub-alice", groups="[USER]")
+            for bid in ("b1", "__all__"):
+                st, detail = self.call("GET", f"/api/friends/binders/{oid}/{bid}", sub="sub-bob")
+                cards = {s["card"]["name"]: s["card"] for pg in detail["binder"]["pages"] for s in pg if s}
+                self.assertEqual((st, set(cards)), (200, {"Charizard", "Potion", "Blastoise"}))
+                self.assertEqual({n: (c["types"], c["category"]) for n, c in cards.items()},
+                                 {"Charizard": (["Fire"], "Pokemon"), "Potion": ([], "Trainer"), "Blastoise": ([], "")})
+                self.assertEqual({(c["console"], c["setName"], c["rarity"], c["graded"]) for c in cards.values()},
+                                 {("Pokemon Base Set", "Base Set", "Holo Rare", False)})
+                for c in cards.values():   # Near Mint, LP, ... comes with the price, so it isn't there to filter by without it
+                    self.assertEqual("price" in c, prices)
+                    self.assertEqual((c.get("price") or {}).get("cond"), "NM" if prices else None)
+
     def test_live_updates_and_data_isolation(self):
         secret_card = self.sample_entry(key="999|Raw|0", pc_id="999", name="Secret Unshared Card", cents=99999)
         self.put_view("sub-alice", [self.sample_entry(cents=50000), secret_card])
