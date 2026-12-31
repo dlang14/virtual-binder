@@ -16,6 +16,14 @@
     { id: "fire", name: "Fire types", mode: "type", q: "Fire", layout: 4, needsTypes: true }
   ].filter(function (p) { return !p.needsTypes || D.hasTypes; });
 
+  // ---- what the tray's search and type filter look at; a friend's shared cards (web/hosted.js) go through the same two ----
+  var TYPE_FILTERS = TYPES.concat(["Trainer", "Energy"]);
+  function hayOf(e, set) {
+    return [e.product, e.name, e.variant, e.number, "#" + e.number, set, e.grade, (e.types || []).join(" "),
+      (e.species || []).map(function (d) { return DEX[d - 1] ? DEX[d - 1].name : ""; }).join(" ")].join(" ").toLowerCase();
+  }
+  function isType(e, t) { return t === "Trainer" || t === "Energy" ? e.category === t : (e.types || []).indexOf(t) >= 0; }
+
   // ---- cards: one tray card per CSV row (indexed again when VB.setData brings rebuilt page data) ----
   var setOrder, speciesByName, cards;
   function index() {
@@ -24,7 +32,7 @@
     cards = D.entries.map(function (e, i) {
       var s = VB.setsByKey[e.console];
       return { i: i, e: e, set: s ? s.name : e.console.replace(/^Pokemon /, ""),
-        hay: [e.product, e.name, e.variant, e.number, "#" + e.number, s ? s.name : e.console, e.grade, (e.types || []).join(" "), (e.species || []).map(function (d) { return DEX[d - 1].name; }).join(" ")].join(" ").toLowerCase(),
+        hay: hayOf(e, s ? s.name : e.console),
         order: (setOrder[e.console] != null ? setOrder[e.console] : 999) * 1e4 + VB.numKey(e.number)[1] };
     });
   }
@@ -209,7 +217,7 @@
     } else {
       var list = cards.filter(function (c) {
         return (!ui.q || c.hay.indexOf(ui.q) >= 0) && (!ui.set || c.e.console === ui.set) &&
-          (!ui.type || (ui.type === "Trainer" || ui.type === "Energy" ? c.e.category === ui.type : (c.e.types || []).indexOf(ui.type) >= 0)) &&
+          (!ui.type || isType(c.e, ui.type)) &&
           (!ui.hideUsed || !used[c.e.key]);
       });
       list.sort(ui.sort === "name" ? function (a, c) { return a.e.name.localeCompare(c.e.name) || a.order - c.order; } :
@@ -227,7 +235,7 @@
   function trayHTML(b) {
     var ti = trayItems(b);
     var setOpts = '<option value="">All sets</option>' + D.sets.map(function (s) { return '<option value="' + esc(s.key) + '"' + (ui.set === s.key ? " selected" : "") + ">" + esc(s.name) + "</option>"; }).join("");
-    var typeOpts = D.hasTypes ? '<select data-f="type"><option value="">All types</option>' + TYPES.concat(["Trainer", "Energy"]).map(function (t) { return '<option' + (ui.type === t ? " selected" : "") + ">" + t + "</option>"; }).join("") + "</select>" : "";
+    var typeOpts = D.hasTypes ? '<select data-f="type"><option value="">All types</option>' + TYPE_FILTERS.map(function (t) { return '<option' + (ui.type === t ? " selected" : "") + ">" + t + "</option>"; }).join("") + "</select>" : "";
     return '<div class="tray-head"><div class="seg"><button data-tray="cards" class="' + (ui.tray === "cards" ? "on" : "") + '">My cards</button><button data-tray="species" class="' + (ui.tray === "species" ? "on" : "") + '">Unowned species</button></div>' +
       '<input type="search" data-f="q" placeholder="' + (ui.tray === "species" ? "Pokémon name or dex #" : "Name, set, number, type…") + '" value="' + esc(ui.q) + '" autocomplete="off">' +
       (ui.tray === "cards" ? '<div class="tray-filters"><select data-f="set">' + setOpts + "</select>" + typeOpts +
@@ -469,7 +477,7 @@
   VB.binders = {
     store: function () { return store; }, entryIndex: entryIndex, fillRule: fillRule, // also for tests / console use
     list: function () { return store.binders.map(summary); },
-    presets: PRESETS,
+    presets: PRESETS, typeFilters: TYPE_FILTERS, isType: isType, hayOf: hayOf,
     containing: function (key) { return store.binders.filter(function (b) { return keysIn(b)[key]; }).map(summary); },
     addCard: function (id, key) { var b = store.binders.filter(function (x) { return x.id === id; })[0]; if (!b) return false; addSlots(b, [{ k: key }]); save(); return true; },
     create: function () { var b = createPrompt(); if (b) VB.go("mybinder", b.id); },

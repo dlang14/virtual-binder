@@ -51,6 +51,11 @@ html.vb-locked body > :not(#vbAuth) { display: none !important; }
 .vb-ro-slot.filled { cursor: pointer; }
 .vb-ro-slot.empty { border-style: solid; opacity: .55; }
 .vb-friend-pages { max-width: 1080px; }
+/* The filters over a shared binder: the header's search and menu pills on their own row */
+.vb-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 20px; }
+.vb-filters .spill { flex: 0 1 240px; }
+.vb-filters .selpill select { max-width: 170px; text-overflow: ellipsis; }
+.vb-fstat { display: flex; align-items: center; gap: 12px; font-size: 13.5px; color: var(--ink-2); }
 #friendsView .sec-h { margin-top: 26px; }
 #friendsView .phead + .sec-h { margin-top: 0; }
 #friendsView .sec-h.sub { margin-top: 18px; }
@@ -85,6 +90,15 @@ img { max-width: 100%; }
   .zoom-info { min-width: 0; width: 100%; max-width: 100%; }
   .bwrap { grid-template-columns: minmax(0, 1fr); }
   .vb-fill { bottom: calc(80px + env(safe-area-inset-bottom)); }   /* above the bottom tab bar (ui.css) */
+  .vb-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }   /* search, then the menus two by two */
+  .vb-filters .spill, .vb-fstat { grid-column: 1 / -1; }
+  .vb-filters .selpill { min-width: 0; padding: 0 6px 0 12px; }
+  .vb-filters .selpill:nth-child(even):nth-last-child(2) { grid-column: 1 / -1; }   /* an odd menu out gets its own row */
+  .vb-filters .selpill span { display: none; }   /* "All sets", "Any rarity": the menus name themselves */
+  .vb-filters .selpill select { flex: 1; min-width: 0; max-width: none; width: 100%; }
+  .vb-filters .spill input, .vb-filters .selpill select { font-size: 16px; }   /* no iOS zoom on focus */
+  .vb-fstat { justify-content: space-between; }
+  .vb-fstat .btn { min-height: 44px; }
   .vb-user { flex-wrap: wrap; }
   .vb-user button { width: 100%; }
 }
