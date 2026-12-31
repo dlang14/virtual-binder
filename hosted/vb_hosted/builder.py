@@ -10,19 +10,17 @@ registry, which hold no user data. API keys come from Secrets Manager and only e
 """
 from __future__ import annotations
 
-import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import time
 import traceback
 from typing import Callable, Dict, List, Optional
 
-from . import SCRIPTS, keys
+from . import SCRIPTS, keys, lookups
 from .friends import clean_wishlist_items
 from .builds import STALE_AFTER
 from .settings import Settings
@@ -30,8 +28,6 @@ from .usage import Usage
 
 PENDING = re.compile(r"(\d+) row\(s\) wait on a price")
 SNAPSHOT = re.compile(r"^\d{4}-\d{2}-\d{2}\.json$")
-# Per-user or PriceCharting-derived cache files that must not be shared between users.
-PRIVATE_CACHE = re.compile(r"^(pc_.*|completion_sets|images)\.json$")
 IMAGE_SUMMARY = re.compile(r"^image fill: .*$", re.M)
 PRICING_WARNING = re.compile(r"^pricing warning: .*$", re.M)   # a rejected price API key; never holds the key or card names
 # Change builds reuse images found earlier; full builds (upload, refresh) look for missing ones within a time budget.
@@ -245,16 +241,11 @@ class Builder:
                 os.remove(path)
         shutil.rmtree(os.path.join(self.data, "history"), ignore_errors=True)
         for name in os.listdir(self.cache):
-            if PRIVATE_CACHE.match(name):
+            if lookups.PRIVATE_CACHE.match(name):
                 os.remove(os.path.join(self.cache, name))
         shared = self.objects.get(keys.SHARED_CACHE)
         if shared and shared.etag != self._cache_etag:
-            with tarfile.open(fileobj=io.BytesIO(shared.data), mode="r:gz") as tar:
-                for m in tar.getmembers():
-                    if m.isfile() and "/" not in m.name and not m.name.startswith(".") and not PRIVATE_CACHE.match(m.name):
-                        src = tar.extractfile(m)
-                        with open(os.path.join(self.cache, m.name), "wb") as f:
-                            shutil.copyfileobj(src, f)
+            lookups.unpack(shared.data, self.cache)
             self._cache_etag = shared.etag
         ids = self.objects.get(keys.SHARED_IDS)
         if ids:
@@ -262,17 +253,20 @@ class Builder:
                 f.write(ids.data)
 
     def _push_shared(self, started: float) -> None:
+        """Save what this build looked up, merged with what other users' builds saved since it started (see lookups.py)."""
         ids = os.path.join(self.data, "tcgplayer_ids.json")
         if os.path.exists(ids) and os.path.getmtime(ids) >= started - 1:
             with open(ids, "rb") as f:
-                self.objects.put(keys.SHARED_IDS, f.read(), "application/json")
-        names = sorted(n for n in os.listdir(self.cache) if not PRIVATE_CACHE.match(n) and os.path.isfile(os.path.join(self.cache, n)))
-        if any(os.path.getmtime(os.path.join(self.cache, n)) >= started - 1 for n in names):
-            buf = io.BytesIO()
-            with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-                for n in names:
-                    tar.add(os.path.join(self.cache, n), arcname=n)
-            self._cache_etag = self.objects.put(keys.SHARED_CACHE, buf.getvalue(), "application/gzip")
+                mine = f.read()
+            lookups.save(self.objects, keys.SHARED_IDS, "application/json", lambda cur: lookups.merge_ids(mine, cur.data if cur else b""))
+        if any(os.path.getmtime(os.path.join(self.cache, n)) >= started - 1 for n in lookups.names(self.cache)):
+            self._cache_etag = lookups.save(self.objects, keys.SHARED_CACHE, "application/gzip", self._merged_cache) or self._cache_etag
+
+    def _merged_cache(self, cur) -> bytes:
+        if cur and cur.etag != self._cache_etag:   # someone saved since this build read it
+            lookups.unpack(cur.data, self.cache, merge=True)
+            self._cache_etag = cur.etag
+        return lookups.pack(self.cache)
 
     def _env(self, trigger: str = "") -> Dict[str, str]:
         if self._keys is None:

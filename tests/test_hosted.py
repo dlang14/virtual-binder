@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "hosted"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
-from vb_hosted import auth, csvupload, keys  # noqa: E402
+from vb_hosted import auth, csvupload, keys, lookups  # noqa: E402
 from vb_hosted.api import App  # noqa: E402
 from vb_hosted.builder import Builder  # noqa: E402
 from vb_hosted.builds import Builds  # noqa: E402
@@ -337,6 +337,16 @@ class Api(unittest.TestCase):
         self.assertEqual((status, out["removed"]), (200, urllib.parse.unquote(key)))
         status, _ = self.call("DELETE", "/api/collection/entries/" + key, ctype=None, sub="sub-admin", groups="[ADMIN]")
         self.assertEqual(status, 404)   # the admin has no such row: users never see each other's collection
+
+    def test_an_add_keeps_ids_a_build_saved_meanwhile(self):
+        real = self.objects.put
+        def put(key, data, *a, **kw):
+            if key == keys.collection("sub-user"):   # a build finishes between the add's read of the ids and its save
+                real(keys.SHARED_IDS, json.dumps({"cards": {"built": {"id": "77", "at": 1}}}).encode(), "application/json")
+            return real(key, data, *a, **kw)
+        self.objects.put = put
+        self.assertEqual(self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "NM", "qty": 1})[0], 200)
+        self.assertEqual({c["id"] for c in json.loads(self.objects.get(keys.SHARED_IDS).data)["cards"].values()}, {"9", "77"})
 
     def test_a_bulk_add_is_one_change_and_one_build(self):
         cards = [{"cardId": "ts-1", "condition": "NM", "qty": 1}, {"cardId": "nope-1", "condition": "NM", "qty": 1}, {"cardId": "ts-2", "condition": "LP", "qty": 2}]
@@ -706,6 +716,125 @@ class PageBuilder(unittest.TestCase):
         fresh.table.build_try_start("u2", "change", 0, 1200)
         fresh.handle("u2", "change")
         self.assertIn("dexset_en_base1.json", os.listdir(os.path.join(self.tmp.name, "vb2", "data", "cache")))
+
+    def test_shared_cache_files_keep_their_age_so_old_ones_are_asked_for_again(self):
+        old = 1_700_000_000
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            info = tarfile.TarInfo("dex_en_mep.json")
+            info.size, info.mtime = 2, old
+            tar.addfile(info, io.BytesIO(b"{}"))
+        self.objects.put(keys.SHARED_CACHE, buf.getvalue(), "application/gzip")
+        path = os.path.join(self.root, "data", "cache", "dex_en_mep.json")
+        for _ in range(2):   # and it's saved back with that age, for the next container
+            self.start("u1", "change")
+            self.assertEqual(int(os.path.getmtime(path)), old)
+            with tarfile.open(fileobj=io.BytesIO(self.objects.get(keys.SHARED_CACHE).data), mode="r:gz") as tar:
+                self.assertEqual(int(tar.getmember("dex_en_mep.json").mtime), old)
+                self.assertGreater(tar.getmember("dexset_en_base1.json").mtime, old)
+            os.remove(path)
+            self.builder._cache_etag = None
+
+    # ---- builds that overlap: the nightly refresh starts everyone's at once ----
+    @staticmethod
+    def prices(**at):
+        """The price cache with one record per card, each stored at the given time."""
+        return {"version": 1, "items": {k: {"at": t, "v": {"stored": t}} for k, t in at.items()}}
+
+    def shared_prices(self):
+        with tarfile.open(fileobj=io.BytesIO(self.objects.get(keys.SHARED_CACHE).data), mode="r:gz") as tar:
+            return {k: v["at"] for k, v in json.load(tar.extractfile("justtcg_prices.json"))["items"].items()}
+
+    def another_builder(self, name, prices, ids=None, meanwhile=None):
+        """A builder in its own container whose build writes these prices and ids, after what happens meanwhile."""
+        root = os.path.join(self.tmp.name, name)
+        fake, seen = FakeBuild(root), []
+        def run(*a, **kw):
+            path = os.path.join(root, "data", "cache", "justtcg_prices.json")
+            old = {}
+            if os.path.exists(path):
+                with open(path) as f:
+                    old = json.load(f)["items"]
+            seen.append({k: v["at"] for k, v in old.items()})
+            if meanwhile:
+                meanwhile()
+            with open(path, "w") as f:
+                json.dump({"version": 1, "items": {**old, **prices["items"]}}, f)
+            if ids:
+                with open(os.path.join(root, "data", "tcgplayer_ids.json"), "w") as f:
+                    json.dump(ids, f)
+            return fake(*a, **kw)
+        b = Builder(self.builder.s, self.table, self.objects, self.secrets, root=root, run=run)
+        b.seen = seen
+        return b
+
+    def build(self, b, sub, mode="full"):
+        self.table.build_try_start(sub, mode, 0, 1200)
+        [r] = b.handle(sub, mode)
+        self.assertTrue(r["ok"], r)
+
+    def test_builds_that_overlap_keep_each_others_newest_prices(self):
+        self.build(self.another_builder("first", self.prices(mine=100, theirs=100, both=100)), "u0")
+        theirs = self.another_builder("theirs", self.prices(theirs=205, both=205), {"cards": {"b": {"id": "2", "at": 5}}})
+        mine = self.another_builder("mine", self.prices(mine=201, both=201), {"cards": {"a": {"id": "1", "at": 5}}},
+                                    meanwhile=lambda: self.build(theirs, "u2"))   # starts first, finishes last
+        self.build(mine, "u1")
+        self.assertEqual(self.shared_prices(), {"mine": 201, "theirs": 205, "both": 205})
+        self.assertEqual(set(json.loads(self.objects.get(keys.SHARED_IDS).data)["cards"]), {"a", "b"})
+        self.build(theirs, "u2", "change")   # and the other user's next build starts from their own new prices
+        self.assertEqual(theirs.seen[-1], {"mine": 201, "theirs": 205, "both": 205})
+
+    def test_a_save_that_loses_a_race_is_merged_again_and_never_fails_the_build(self):
+        real, races = self.objects.put, []
+        def put(key, data, ctype, if_match=None, if_absent=False):
+            if key == keys.SHARED_CACHE and len(races) < self.lose:
+                races.append(key)
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+                    body = json.dumps(self.prices(**{f"other{len(races)}": 300})).encode()
+                    info = tarfile.TarInfo("justtcg_prices.json")
+                    info.size, info.mtime = len(body), 300
+                    tar.addfile(info, io.BytesIO(body))
+                real(key, buf.getvalue(), ctype)
+            return real(key, data, ctype, if_match=if_match, if_absent=if_absent)
+        self.objects.put = put
+        self.addCleanup(setattr, lookups.save, "__defaults__", lookups.save.__defaults__)
+        lookups.save.__defaults__ = (lambda s: None,)
+        self.lose = 2
+        self.build(self.another_builder("a", self.prices(mine=400)), "u1")
+        self.assertEqual(self.shared_prices(), {"mine": 400, "other1": 300, "other2": 300})
+        self.lose, out = 10 ** 6, io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.build(self.another_builder("b", self.prices(mine=500)), "u1")   # every try loses: the page is still saved
+        self.assertIn("shared lookups not saved", out.getvalue())
+        self.assertEqual(self.table.build_status("u1")["state"], "idle")
+
+    def test_an_older_copy_of_a_shared_file_never_replaces_a_newer_one(self):
+        def packed(name, body, mtime):
+            d = tempfile.mkdtemp(dir=self.tmp.name)
+            with open(os.path.join(d, name), "w") as f:
+                f.write(body)
+            os.utime(os.path.join(d, name), (mtime, mtime))
+            return lookups.pack(d)
+        here = tempfile.mkdtemp(dir=self.tmp.name)
+        path = os.path.join(here, "dex_en_mep.json")
+        for body, mtime, want in (("first", 1000, "first"), ("older", 900, "first"), ("newer", 1100, "newer")):
+            lookups.unpack(packed("dex_en_mep.json", body, mtime), here, merge=True)
+            with open(path) as f:
+                self.assertEqual(f.read(), want)
+        self.assertEqual(os.path.getmtime(path), 1100)
+        lookups.unpack(packed("images.json", "{}", 2000), here, merge=True)
+        self.assertEqual(os.listdir(here), ["dex_en_mep.json"])   # a user's own files are never taken from the shared cache
+
+    def test_merged_ids_keep_hand_pinned_ones_and_drop_misses_since_found(self):
+        a = {"cards": {"pinned": {"id": "1", "source": "manual", "at": 1}, "moved": {"id": "2", "at": 1}}, "misses": {"found": {"at": 9}, "gone": {"at": 9}}}
+        b = {"cards": {"pinned": {"id": "9", "source": "tcgdex", "at": 5}, "moved": {"id": "3", "at": 5}, "found": {"id": "4", "at": 2}}, "misses": {}}
+        for x, y in ((a, b), (b, a)):
+            out = json.loads(lookups.merge_ids(json.dumps(x).encode(), json.dumps(y).encode()))
+            self.assertEqual({k: v["id"] for k, v in out["cards"].items()}, {"pinned": "1", "moved": "3", "found": "4"})
+            self.assertEqual(set(out["misses"]), {"gone"})
+        self.assertEqual(set(json.loads(lookups.merge_ids(json.dumps(a).encode(), b""))["cards"]), {"pinned", "moved"})
+        self.assertEqual(set(json.loads(lookups.merge_ids(json.dumps(a).encode(), b"not json"))["cards"]), {"pinned", "moved"})
 
     def test_a_failed_build_reports_its_last_line_and_keeps_the_old_page(self):
         self.objects.put(keys.view("u1"), b"old page", "text/javascript")

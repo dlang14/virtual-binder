@@ -539,19 +539,19 @@ def image_lookups(pools):
 
     def tcgplayer(e):
         # TCGplayer's product image, by the TCGplayer id TCGdex lists for the card (new promos often have one before an
-        # image). Checked before it is saved, since TCGplayer's CDN is not an API and answers 403 for an unknown id.
+        # image), else the id the row was priced by (JustTCG knows promos TCGdex has no id for, or doesn't list yet).
+        # Checked before it is saved, since TCGplayer's CDN is not an API and answers 403 for an unknown id.
         if cfg_of(e).get("lang", "en") != "en":
             return None
-        cid = dex_twin(e, pools.get(e["console"], {}))
-        if not cid:
+        cid, priced = dex_twin(e, pools.get(e["console"], {})), priced_id(e)
+        if not cid and not priced:
             return None
         d = get_json(f"https://api.tcgdex.net/v2/en/cards/{urllib.parse.quote(cid)}", f"dexcard_en_{cid.replace('/', '_')}.json",
-                     max_age=86400, **quick)
-        if d is None:
-            return FAILED, None
-        pid = CardCatalog.tcgplayer_id_in(d)
+                     max_age=86400, **quick) if cid else None
+        pid = CardCatalog.tcgplayer_id_in(d) if d else None
+        pid = pid or priced
         if not pid:
-            return MISS, None
+            return (FAILED if d is None else MISS), None
         imgs = tcgplayer_image(pid)
         state = image_state(imgs["thumb"])
         return found(**imgs) if state == FOUND else (state, None)
@@ -565,6 +565,12 @@ def image_lookups(pools):
 
     # TCGplayer's CDN answers reliably, so it goes before the Pokemon TCG API, which is then only asked when TCGplayer has nothing
     return [tcgdex_again, original_print, tcgplayer, ptcg_in_sets], pricecharting
+
+def priced_id(e):
+    """The TCGplayer id the row's price came from; None unless pricing checked that the product is this card (its name, set and
+    number), so a doubtful id never puts another card's picture on it."""
+    p = e.get("price") or {}
+    return p.get("pid") if p.get("state") in ("priced", "kept") and not p.get("unverified") else None
 
 def dex_twin(e, pool):
     """TCGdex card id for a matched row: the match itself, or the TCGdex card in the same set slot."""
