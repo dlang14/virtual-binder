@@ -707,6 +707,24 @@ class PageBuilder(unittest.TestCase):
         fresh.handle("u2", "change")
         self.assertIn("dexset_en_base1.json", os.listdir(os.path.join(self.tmp.name, "vb2", "data", "cache")))
 
+    def test_shared_cache_files_keep_their_age_so_old_ones_are_asked_for_again(self):
+        old = 1_700_000_000
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            info = tarfile.TarInfo("dex_en_mep.json")
+            info.size, info.mtime = 2, old
+            tar.addfile(info, io.BytesIO(b"{}"))
+        self.objects.put(keys.SHARED_CACHE, buf.getvalue(), "application/gzip")
+        path = os.path.join(self.root, "data", "cache", "dex_en_mep.json")
+        for _ in range(2):   # and it's saved back with that age, for the next container
+            self.start("u1", "change")
+            self.assertEqual(int(os.path.getmtime(path)), old)
+            with tarfile.open(fileobj=io.BytesIO(self.objects.get(keys.SHARED_CACHE).data), mode="r:gz") as tar:
+                self.assertEqual(int(tar.getmember("dex_en_mep.json").mtime), old)
+                self.assertGreater(tar.getmember("dexset_en_base1.json").mtime, old)
+            os.remove(path)
+            self.builder._cache_etag = None
+
     def test_a_failed_build_reports_its_last_line_and_keeps_the_old_page(self):
         self.objects.put(keys.view("u1"), b"old page", "text/javascript")
         self.builder.run = FakeBuild(self.root, code=1, out="12 rows\nTraceback...\nValueError: bad row\n")

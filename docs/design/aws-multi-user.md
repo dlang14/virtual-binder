@@ -46,7 +46,7 @@ SST reads every id it needs from SSM, so the two never share state files. Only t
 | --- | --- |
 | `PROFILE` | `disabled` flag set by an admin |
 | `BUILD` | build state machine: `idle`/`running`, mode, a queued follow-up, counts |
-| `LIMIT#<kind>#<UTC day>` | daily counter for `refresh` or `change`; expires 3 days later |
+| `LIMIT#<kind>#<UTC day>` | daily counter for `refresh` or `trade`; expires 3 days later |
 | `FILL` | the last upload's image fill: job (upload stamp), `running`/`done`/`stopped`, runs used, cards to check / checked / found |
 | `BINDERS` | My Binders store |
 | `PICKS` | Pokédex picks: `{dex number: entry key}` (`""` clears a default) |

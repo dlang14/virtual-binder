@@ -252,9 +252,10 @@ class Builder:
             with tarfile.open(fileobj=io.BytesIO(shared.data), mode="r:gz") as tar:
                 for m in tar.getmembers():
                     if m.isfile() and "/" not in m.name and not m.name.startswith(".") and not PRIVATE_CACHE.match(m.name):
-                        src = tar.extractfile(m)
-                        with open(os.path.join(self.cache, m.name), "wb") as f:
+                        src, path = tar.extractfile(m), os.path.join(self.cache, m.name)
+                        with open(path, "wb") as f:
                             shutil.copyfileobj(src, f)
+                        os.utime(path, (m.mtime, m.mtime))   # its age says when to ask again (scripts/freshness.py)
             self._cache_etag = shared.etag
         ids = self.objects.get(keys.SHARED_IDS)
         if ids:
