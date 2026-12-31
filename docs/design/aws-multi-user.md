@@ -51,7 +51,7 @@ SST reads every id it needs from SSM, so the two never share state files. Only t
 | `BINDERS` | My Binders store |
 | `PICKS` | Pokédex picks: `{dex number: entry key}` (`""` clears a default) |
 
-**S3** (data bucket): `users/<sub>/collection.csv`, `users/<sub>/binder-data.js`, `users/<sub>/history/<date>.json` (one value snapshot per UTC day), `users/<sub>/images.json` (images found for cards the databases had none for), `uploads/<sub>/<stamp>.csv` (raw uploads, kept 30 days) and `shared/` (a lookup cache and the TCGplayer id registry, which hold no user data; PriceCharting-derived cache files are left out; `shared/justtcg/` holds the usage quota snapshot and monthly request log, never the key). The `<sub>` always comes from the verified token.
+**S3** (data bucket): `users/<sub>/collection.csv`, `users/<sub>/binder-data.js`, `users/<sub>/history/<date>.json` (one value snapshot per UTC day), `users/<sub>/images.json` (images found for cards the databases had none for), `uploads/<sub>/<stamp>.csv` (raw uploads, kept 30 days) and `shared/` (a lookup cache and the TCGplayer id registry, which hold no user data; PriceCharting-derived cache files are left out; overlapping builds merge into them with conditional writes, newest record first; `shared/justtcg/` holds the usage quota snapshot and monthly request log, never the key). The `<sub>` always comes from the verified token.
 
 ## 4. API
 

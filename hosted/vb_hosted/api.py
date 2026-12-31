@@ -45,7 +45,7 @@ import urllib.parse
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Optional
 
-from . import SCRIPTS, auth, csvupload, friends, keys
+from . import SCRIPTS, auth, csvupload, friends, keys, lookups
 from .trades import Trades
 from .builds import Builds
 from .limits import DailyLimits, Usage as DayUsage
@@ -311,7 +311,8 @@ class App:
                 with open(ids_path, "rb") as f:
                     new_ids = f.read()
                 if new_ids != ids_before:
-                    self.objects.put(keys.SHARED_IDS, new_ids, "application/json")
+                    lookups.save(self.objects, keys.SHARED_IDS, "application/json",   # a build may have saved ids meanwhile
+                                 lambda cur: lookups.merge_ids(new_ids, cur.data if cur else b""))
             return {**result, "build": self._build(p, "change")}
 
     # ---- admin ----
