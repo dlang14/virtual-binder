@@ -5,7 +5,7 @@
   var VB = window.VB; if (!VB) return;
   var $ = VB.$, esc = VB.esc, money = VB.money;
   var API = "https://api.tcgdex.net/v2/en/cards/";
-  var FX_URL = "https://api.frankfurter.app/latest?from=EUR&to=USD";
+  var FX_URL = "https://api.frankfurter.dev/v1/latest?from=EUR&to=USD";
   var FX_KEY = "virtualBinder.eurUsd.v1", FX_TTL = 86400e3, FX_FALLBACK = 1.08;
   var P_KEY = "virtualBinder.wishlistPrices.v1", P_TTL = 3 * 86400e3;
   var fxPromise = null, priceCache = null, inflight = {}, renderSeq = 0;

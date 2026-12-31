@@ -32,6 +32,7 @@ button{font-family:inherit}
   font:650 15px var(--font);cursor:pointer;box-shadow:0 6px 14px rgba(35,71,232,.22)}
 .add-btn span{font-size:20px;font-weight:400;line-height:1}
 .add-btn:hover{background:var(--accent-hi)}
+.add-btn[data-badge]::after{content:attr(data-badge);min-width:20px;height:20px;padding:0 6px;box-sizing:border-box;border-radius:999px;background:#fff;color:var(--blue);font:700 12px/20px var(--font);text-align:center}   /* cards on the list, not saved yet */
 .side .tabs{display:flex;flex-direction:column;gap:4px;margin:0;padding:0;border:0;background:none;position:static}
 .side .tabs button{display:flex;align-items:center;gap:12px;height:42px;padding:0 12px;border:0;border-radius:10px;background:transparent;color:#2A2D34;
   font:500 15px var(--font);text-align:left;cursor:pointer}
@@ -450,6 +451,7 @@ html .content > main{padding-left:0;padding-right:0}
     width:56px;height:56px;margin:0;padding:0;border-radius:50%;box-shadow:0 6px 18px rgba(35,71,232,.35),0 2px 4px rgba(22,24,29,.18)}
   html .add-btn span{font-size:30px;font-weight:300}
   html .add-btn .add-lbl{display:none}
+  html .add-btn[data-badge]::after{position:absolute;top:-4px;right:-4px;box-shadow:0 1px 4px rgba(22,24,29,.35)}
   html[data-view=add] .add-btn{display:none}
   .more-sheet{display:flex;position:fixed;inset:0;z-index:19;align-items:flex-end;justify-content:flex-end;
     padding:0 max(10px,env(safe-area-inset-right)) calc(72px + env(safe-area-inset-bottom)) 10px;background:rgba(22,24,29,.35)}
@@ -549,6 +551,15 @@ html .content > main{padding-left:0;padding-right:0}
 .ac-wish:focus-visible{outline:3px solid #fff;outline-offset:1px;box-shadow:0 0 0 5px #C2185B}
 .ac-wish svg{display:block;width:14px;height:14px}
 @media (hover:none){.ac-wish{width:36px;height:36px}.ac-wish svg{width:18px;height:18px}}
+/* one Near Mint copy on the list, beside the card's name */
+.ac-plus{position:absolute;right:8px;bottom:10px;z-index:1;display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:50%;background:var(--blue);color:#fff;cursor:pointer;touch-action:manipulation}
+.ac-plus:hover{background:var(--accent-hi)}
+.ac-plus:active{transform:scale(.9)}
+.ac-plus:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.ac-plus svg{display:block;width:16px;height:16px}
+.ac-card .ac-n,.ac-card .ac-m{padding-right:40px}
+.ac-card{scroll-margin-top:110px}
+@media (hover:none){.ac-plus{width:44px;height:44px;right:6px;bottom:6px}.ac-plus svg{width:20px;height:20px}.ac-card .ac-n,.ac-card .ac-m{padding-right:46px}}
 .ac-art{position:relative;display:block;aspect-ratio:63/88;margin-bottom:6px;border-radius:8px;background:var(--well);overflow:hidden}
 .ac-art img,.ac-art .noimg{display:flex;width:100%;height:100%;object-fit:contain}
 .ac-art .noimg{align-items:center;justify-content:center;font-size:12px;color:var(--ink-3)}
@@ -604,6 +615,35 @@ html .content > main{padding-left:0;padding-right:0}
 .ac-back{display:none}
 .ac-dlg{position:static;max-width:none;padding:16px 12px 12px}   /* the panel inside the quick-add dialog */
 .ac-dlg .ac-x{display:none}
+.ac-own.wait{bottom:32px;background:var(--blue)}   /* above the price, which would cover the count on a narrow tile */
+/* Add cards: the list of cards waiting to be saved together */
+.al{display:contents}   /* so .al-head sticks for as long as the results scroll, not just past the list */
+.al[hidden]{display:none}
+.al-head{position:sticky;top:max(10px,env(safe-area-inset-top));z-index:5;margin-top:14px;padding:14px 16px;background:#fff;border-radius:18px;box-shadow:0 4px 18px rgba(22,24,29,.14)}
+.al:not([hidden]) ~ .ac-body{min-height:100vh}   /* room to scroll, so a short result stays put when the list appears above it */
+@media (min-width:761px){.al:not([hidden]) ~ .ac-body > .ac-panel{top:112px}}   /* below the pinned head */
+.al-top{display:flex;align-items:center;justify-content:space-between;gap:10px 16px}
+.al-t{flex:1;min-width:0}
+.al-t h2{margin:0;font:800 18px/1.2 var(--display);letter-spacing:-.02em}
+.al-t p{margin:2px 0 0;font-size:13px;color:var(--ink-3)}
+.al-save{flex:none;min-height:42px;padding:0 20px;border:0;border-radius:999px;background:var(--blue);color:#fff;font:650 14px var(--font);cursor:pointer}
+.al-save:hover{background:var(--accent-hi)}
+.al-save:disabled{opacity:.6;cursor:default}
+.al-bar{height:6px;margin-top:12px;border-radius:3px;background:#E0E1E4;overflow:hidden}
+.al-bar i{display:block;height:100%;background:var(--blue)}
+.al-err{margin:12px 0 0;font-size:13px;color:var(--bad)}
+.al-err .link{padding:0;border:0;background:none;color:var(--blue);font:650 13px var(--font);text-decoration:underline;cursor:pointer}
+.al-items{display:flex;gap:10px;margin:10px 0 0;padding:0 0 4px;list-style:none;overflow-x:auto}
+.al-items li{display:flex;flex:none;align-items:center;gap:10px;width:230px;box-sizing:border-box;padding:8px;border-radius:12px;background:#fff}
+.al-items li.bad{box-shadow:inset 0 0 0 1.5px var(--bad)}
+.al-pic{flex:none;width:36px;aspect-ratio:63/88;border-radius:4px;background:#E3E5E9;overflow:hidden}
+.al-pic img{display:block;width:100%;height:100%;object-fit:contain}
+.al-n{flex:1;min-width:0;font-size:12px;line-height:1.35;color:var(--ink-2)}
+.al-n b,.al-n span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.al-n b{font-size:13px;color:var(--ink)}
+.al-n .al-why{color:var(--bad);white-space:normal}
+.al-x{flex:none;width:32px;height:32px;border:0;border-radius:50%;background:var(--well);color:var(--ink-2);font:400 18px/1 var(--font);cursor:pointer}
+.al-x:disabled{opacity:.4;cursor:default}
 .ac-pop{position:absolute;z-index:12;top:calc(100% + 8px);left:0;width:min(420px,calc(100vw - 32px));max-height:min(480px,60vh);box-sizing:border-box;display:flex;flex-direction:column;padding:8px;background:#fff;border-radius:16px;box-shadow:0 12px 36px rgba(22,24,29,.18)}
 .ac-pop-q{display:flex;align-items:center;gap:8px;flex:none;height:44px;margin-bottom:6px;padding:0 12px;border-radius:10px;background:var(--well)}
 .ac-pop-q input{font-weight:400;font-size:15px}
@@ -650,4 +690,9 @@ html .content > main{padding-left:0;padding-right:0}
   .ac-pills button,.ac-conds button{min-height:44px}
   .ac-step button{width:44px;height:44px}
   .ac-notes input{height:44px;font-size:16px}
+  .al-head{padding:10px 12px 12px 14px}
+  .al-head .al-bar{margin-top:10px}
+  .al-also{display:none}
+  .al-save{min-height:44px}
+  .al-x{width:44px;height:44px}
 }

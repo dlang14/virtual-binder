@@ -284,7 +284,7 @@ class Trades:
 
     # ---- offering and countering ----
     def offer(self, p: auth.Principal, body: dict) -> dict:
-        self.limits.check(p, "change")
+        self.limits.check(p, "trade")
         friend = self._friend(p, str(body.get("to") or ""))
         fsub = str(friend["sub"])
         if fsub == p.sub:
@@ -321,7 +321,7 @@ class Trades:
             self._save(prev, prev_v)
         self._event(t, p.sub, "countered" if prev else "offered", **({"text": note} if note else {}))
         self._save(t, None)
-        self.limits.consume(p, "change")
+        self.limits.consume(p, "trade")
         return self.view(t, p.sub)
 
     # ---- answering ----

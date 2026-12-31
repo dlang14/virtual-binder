@@ -79,7 +79,7 @@ export default $config({
       USER_POOL_ID: userPoolId,
       USER_POOL_CLIENT_ID: clientId,
       REFRESH_DAILY_LIMIT: process.env.REFRESH_DAILY_LIMIT ?? "3",
-      CHANGE_DAILY_LIMIT: process.env.CHANGE_DAILY_LIMIT ?? "100",
+      REQUEST_DAILY_LIMIT: process.env.REQUEST_DAILY_LIMIT ?? "65",
       FULL_MAX_JUSTTCG_REQUESTS: process.env.FULL_MAX_JUSTTCG_REQUESTS ?? "30",
     };
     // Without s3:ListBucket, S3 answers a read of a missing key (a new user's collection, the first

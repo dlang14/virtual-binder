@@ -110,6 +110,15 @@ class Usage:
         cur = self.objects.get(runs_key(month))
         return json.loads(cur.data).get("runs", []) if cur else []
 
+    def spent_today(self) -> Dict[str, int]:
+        """{sub: JustTCG requests today (UTC) that count toward that user's daily limit}. The nightly refresh isn't the user's doing,
+        so its requests don't count."""
+        now, out = self.clock(), {}
+        for r in self.runs(_month(now)):
+            if r["trigger"] != "nightly" and _day(r["at"]) == _day(now):
+                out[r["sub"]] = out.get(r["sub"], 0) + r["requests"]
+        return out
+
     def report(self, users: Iterable[dict], backup_configured: Optional[bool] = None) -> dict:
         """Everything the admin panel shows. users: [{sub, email?, username?}] from the user pool. backup_configured: whether a backup
         key is set up (None: whether it has ever reported)."""

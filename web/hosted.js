@@ -168,7 +168,7 @@
     api("GET", "/api/me").catch(function (e) {
       if (fatal(e)) throw e;
       degraded = "Some of your account details didn't load (" + e.message + "). You can still upload a CSV or add cards.";
-      return { isAdmin: false, groups: [], hasCollection: null, limits: { refresh: UNKNOWN, change: UNKNOWN } };
+      return { isAdmin: false, groups: [], hasCollection: null, limits: { refresh: UNKNOWN, requests: UNKNOWN } };
     }).then(function (m) {
       me = m;
       return syncSaved().catch(function (e) { if (fatal(e)) throw e; console.warn("saved binders and picks not loaded:", e.message); });
@@ -205,6 +205,7 @@
   var appStarted = false;
   function loadApp() {
     appStarted = true;
+    window.VB_USER = claims(session.access).sub || "";   // add.js keeps each account's unsaved cards apart in this browser
     var opened = location.hash;   // app.js routes as soon as it loads, before the later scripts register their tabs
     var tabs = document.querySelector(".tabs");
     tabs.insertAdjacentHTML("beforeend", '<button data-tab="trades" role="tab">Trades</button><button data-tab="friends" role="tab">Friends</button><button data-tab="account" role="tab">Account</button>' + (me.isAdmin ? '<button data-tab="admin" role="tab">Admin</button>' : ""));
@@ -595,12 +596,14 @@
       (me.isAdmin ? '<div class="vb-box"><h3>Refresh prices</h3><p>Fetch current prices for your whole collection and look for images for cards that have none yet. Uploads count too: <span id="vbLeft">' + esc(limitText(r)) + "</span>.</p>" +
         '<button type="button" id="vbRefresh"' + (r.limit != null && r.remaining <= 0 ? " disabled" : "") + ">Refresh prices</button>" +
         '<p class="vb-msg" id="vbRefreshMsg" role="status"></p></div>'
-        : '<div class="vb-box"><h3>Prices</h3><p>Prices refresh every night at 3 AM Eastern. Uploads: <span id="vbLeft">' + esc(limitText(r)) + "</span>.</p></div>") +
+        : '<div class="vb-box"><h3>Prices</h3><p>Prices refresh every night at 3 AM Eastern. Uploads: <span id="vbLeft">' + esc(limitText(r)) + '</span>.</p><p>Price lookups for cards you add: <span id="vbReq">' + esc(limitText(me.limits.requests || UNKNOWN)) +
+          "</span>. One covers up to 20 new cards. If you run out, your cards still save and are priced overnight.</p></div>") +
       '<div class="vb-box"><button type="button" class="vb-quiet" id="vbSignOut">Sign out</button></div></section>';
     $("vbSignOut").addEventListener("click", signOut);
     api("GET", "/api/me").then(function (m) {   // counts may have changed in another tab or device
       me.limits = m.limits; var l = m.limits.refresh, left = $("vbLeft"), btn = $("vbRefresh");   // no button for USER
       if (left) left.textContent = limitText(l);
+      if ($("vbReq")) $("vbReq").textContent = limitText(m.limits.requests || UNKNOWN);
       if (btn && l.limit != null && l.remaining <= 0) btn.disabled = true;
     }).catch(function () {});
     if ($("vbRefresh")) $("vbRefresh").addEventListener("click", function () {
@@ -646,7 +649,7 @@
   // ---- Admin tab (the API checks the ADMIN group again on every call) ----
   function usageHtml(usage) {
     if (!usage) return "";
-    return '<span class="vb-usage">' + [["refresh", "Refreshes"], ["change", "Card changes"]].map(function (k) {
+    return '<span class="vb-usage">' + [["refresh", "Refreshes"], ["requests", "JustTCG requests"]].map(function (k) {
       var l = usage[k[0]]; if (!l) return "";
       var full = l.limit != null && l.used >= l.limit;
       return '<span class="vb-chip' + (full ? " full" : "") + '">' + k[1] + " <b>" +
@@ -707,7 +710,7 @@
     v.innerHTML = '<section class="vb-panel"><h2>JustTCG usage</h2><p class="vb-sub">The backup JustTCG key is used for nightly refreshes. Other price requests use the primary key and move to the backup when it is out of requests or rejected. Viewing this costs no requests.</p>' +
       '<div id="vbJt">Loading…</div><button type="button" class="vb-quiet" id="vbJtCheck">Check now (1 request per key)</button> <span class="vb-meta" id="vbJtMsg"></span></section>' +
       '<section class="vb-panel"><h2>Users</h2><p class="vb-sub">Revoking access turns the account off and signs it out everywhere. ' +
-      "Invite people with the AWS CLI (see docs/hosting.md). Usage is for today and resets at midnight UTC.</p><div id=\"vbUsers\" class=\"vb-users\">Loading…</div></section>";
+      "Invite people with the AWS CLI (see docs/hosting.md). Usage is for today and resets at midnight UTC. JustTCG requests are the ones a user\u2019s own adds and uploads made, not the nightly refresh; at the limit, saving still works and new cards wait for the nightly refresh to be priced.</p><div id=\"vbUsers\" class=\"vb-users\">Loading…</div></section>";
     api("GET", "/api/admin/justtcg").then(justtcg).catch(function (e) { $("vbJt").textContent = e.message; });
     $("vbJtCheck").addEventListener("click", function () {
       var b = this; b.disabled = true;

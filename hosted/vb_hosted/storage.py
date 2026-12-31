@@ -96,6 +96,10 @@ class MemoryTable:
         with self._lock:
             self.builds.setdefault(sub, {})["trigger"] = trigger
 
+    def build_set_unlimited(self, sub: str, unlimited: bool) -> None:
+        with self._lock:
+            self.builds.setdefault(sub, {})["unlimited"] = unlimited
+
     def build_queue_again(self, sub: str, mode: str) -> None:
         with self._lock:
             b = self.builds.setdefault(sub, {})

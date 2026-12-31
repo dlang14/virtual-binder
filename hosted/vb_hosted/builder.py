@@ -35,8 +35,9 @@ PRIVATE_CACHE = re.compile(r"^(pc_.*|completion_sets|images)\.json$")
 IMAGE_SUMMARY = re.compile(r"^image fill: .*$", re.M)
 PRICING_WARNING = re.compile(r"^pricing warning: .*$", re.M)   # a rejected price API key; never holds the key or card names
 # Change builds reuse images found earlier; full builds (upload, refresh) look for missing ones within a time budget.
-CHANGE_FLAGS = ["--price-new-only", "--max-justtcg-requests", "3", "--max-pkmnprices-requests", "3",
-                "--no-pc-photos", "--fill-images", "0"]
+CHANGE_FLAGS = ["--price-new-only", "--max-pkmnprices-requests", "3", "--no-pc-photos", "--fill-images", "0"]
+CHANGE_REQUESTS = 3        # JustTCG requests one change build may spend (as AFTER_CHANGE in scripts/serve.py)
+MAX_SEARCHES = 10          # of a build's requests, how many may go to card searches (build.py's own default)
 FULL_IMAGE_FLAGS = ["--fill-images", "60", "--max-pc-photos", "40", "--fill-seconds", "150"]
 # Image-fill builds: no price requests (cards keep the prices they had), no lookup caps, failures skipped for the job.
 IMAGE_CHUNK = 120          # seconds of lookups per build, so tiles update every few minutes
@@ -130,9 +131,9 @@ class Builder:
         if mode == "images":
             flags += [*IMAGE_FLAGS, "--fill-seconds", str(IMAGE_CHUNK)]
         elif mode == "change":
-            flags += CHANGE_FLAGS
+            flags += [*self._request_flags(sub, trigger, CHANGE_REQUESTS), *CHANGE_FLAGS]
         else:
-            flags += ["--max-justtcg-requests", str(self.s.full_max_justtcg), *FULL_IMAGE_FLAGS]
+            flags += [*self._request_flags(sub, trigger, self.s.full_max_justtcg), *FULL_IMAGE_FLAGS]
             if trigger in ("nightly", "manual"):
                 flags.append("--refresh-prices")
         blob = self.objects.get(keys.collection(sub))
@@ -189,6 +190,23 @@ class Builder:
         found, counts = PENDING.search(out), COUNTS.search(out)
         return {"ok": True, "message": "", "pending": int(found.group(1)) if found else 0, "mode": mode,
                 "images": {k: int(v) for k, v in counts.groupdict().items()} if counts else None}
+
+    def _request_flags(self, sub: str, trigger: str, most: int) -> List[str]:
+        """The build's JustTCG cap: `most`, or what's left of the user's daily requests when that's less (cards it doesn't reach are
+        "price pending" until the nightly refresh). Searches run first, so they always leave a request for the batch of prices."""
+        left = self._requests_left(sub, trigger)
+        n = most if left is None else min(most, left)
+        return ["--max-justtcg-requests", str(n), "--max-justtcg-searches", str(min(MAX_SEARCHES, max(n - 1, 0)))]
+
+    def _requests_left(self, sub: str, trigger: str) -> Optional[int]:
+        """What's left today of the user's JustTCG requests; None when there's no limit: the nightly refresh, and admins."""
+        if trigger == "nightly" or self.table.build_status(sub).get("unlimited"):
+            return None
+        try:
+            return max(self.s.request_daily_limit - Usage(self.objects, self.clock).spent_today().get(sub, 0), 0)
+        except Exception:   # the log can't be read: the per-build caps still hold
+            traceback.print_exc()
+            return None
 
     def _wishlist(self, sub: str):
         """The user's Wishlist items as My Binders saves them (None when there's no Wishlist to price). Never fails a build."""

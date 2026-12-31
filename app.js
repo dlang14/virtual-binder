@@ -678,6 +678,7 @@
   var curTab = null, curArg = null;
   function showTab(tab, arg, scroll, push) {
     if (!VIEWS[tab]) tab = VIEWS.home ? "home" : "sets";
+    if (curTab && curTab !== tab && EXT[curTab] && EXT[curTab].leave) EXT[curTab].leave();
     curTab = tab; curArg = arg == null || arg === "" ? null : arg;
     var nav = NAV[tab] || tab;
     document.querySelectorAll(".tabs button[data-tab]").forEach(function (x) { var on = x.getAttribute("data-tab") === nav; x.classList.toggle("on", on); x.setAttribute("aria-selected", on); });
@@ -921,7 +922,8 @@
     dexFace: function (d) { var k = DEX[d - 1]; return k && k.cards.length ? resolve(k).idx : null; }, dexJump: dexJump, pad3: pad3,
     openBinder: openBinder, searchPill: searchPill, spreadHTML: spreadHTML, chunkPages: chunkPages, bindPager: bindPager, clampAt: clampAt, perSpread: perSpread,
     lineChart: lineChart, fmtDate: fmtDate, inspect: inspect, inspectBtn: inspectBtn, bigImg: bigImg,
-    registerTab: function (tab, viewId, show, hash) { VIEWS[tab] = [viewId]; EXT[tab] = { show: show, hash: hash || tab }; }
+    // leave (optional) runs when another tab opens over this one
+    registerTab: function (tab, viewId, show, hash, leave) { VIEWS[tab] = [viewId]; EXT[tab] = { show: show, hash: hash || tab, leave: leave }; }
   };
 
   // #pokedex = Kanto (kept from the Kanto-only version), #pokedex-johto, ...; other tabs use their own hash.

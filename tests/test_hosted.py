@@ -103,7 +103,7 @@ class Limits(unittest.TestCase):
 
     def setUp(self):
         self.clock = Clock()
-        self.limits = DailyLimits(MemoryTable(), {"refresh": 3, "change": 100}, self.clock)
+        self.limits = DailyLimits(MemoryTable(), {"refresh": 3, "trade": 100}, self.clock)
 
     def test_a_user_gets_three_refreshes_a_day(self):
         for n in (1, 2, 3):
@@ -132,8 +132,8 @@ class Limits(unittest.TestCase):
         self.assertEqual(self.limits.consume(other, "refresh").used, 1)
 
     def test_check_does_not_count(self):
-        self.limits.check(self.USER, "change")
-        self.assertEqual(self.limits.usage(self.USER)["change"].used, 0)
+        self.limits.check(self.USER, "trade")
+        self.assertEqual(self.limits.usage(self.USER)["trade"].used, 0)
 
 
 # ---- CSV upload ----
@@ -222,7 +222,7 @@ class Api(unittest.TestCase):
             {"username": "sub-admin", "sub": "sub-admin", "email": "admin@example.test", "status": "CONFIRMED", "enabled": True, "groups": ["ADMIN"]},
             {"username": "sub-user", "sub": "sub-user", "email": "friend@example.test", "status": "FORCE_CHANGE_PASSWORD", "enabled": True, "groups": ["USER"]},
         ])
-        self.app = App(Settings(client_id=CLIENT, refresh_daily_limit=3, change_daily_limit=2), self.table, self.objects,
+        self.app = App(Settings(client_id=CLIENT, refresh_daily_limit=3), self.table, self.objects,
                        self.directory, self.inv, self.clock, catalog_cache=cache)
 
     def call(self, *a, **kw):
@@ -334,15 +334,60 @@ class Api(unittest.TestCase):
         status, _ = self.call("PATCH", "/api/collection/entries/" + key, {"qty": 3})
         self.assertEqual(status, 200)
         status, out = self.call("DELETE", "/api/collection/entries/" + key, ctype=None)
-        self.assertEqual(status, 429)   # change limit is 2 in this test
-        self.assertIn("2 collection changes", out["error"])
+        self.assertEqual((status, out["removed"]), (200, urllib.parse.unquote(key)))
         status, _ = self.call("DELETE", "/api/collection/entries/" + key, ctype=None, sub="sub-admin", groups="[ADMIN]")
         self.assertEqual(status, 404)   # the admin has no such row: users never see each other's collection
 
-    def test_a_refused_change_is_not_counted(self):
+    def test_a_bulk_add_is_one_change_and_one_build(self):
+        cards = [{"cardId": "ts-1", "condition": "NM", "qty": 1}, {"cardId": "nope-1", "condition": "NM", "qty": 1}, {"cardId": "ts-2", "condition": "LP", "qty": 2}]
+        status, out = self.call("POST", "/api/collection/entries/bulk", {"cards": cards})
+        self.assertEqual((status, out["added"], ["error" in r for r in out["results"]]), (200, 2, [False, True, False]), out)
+        rows = list(csv.DictReader(io.StringIO(self.objects.get(keys.collection("sub-user")).data.decode())))
+        self.assertEqual([(r["product-name"], r["quantity"]) for r in rows], [("Testmon #1", "1"), ("Testmon ex #2", "2")])
+        self.assertEqual(self.inv.calls, [{"sub": "sub-user", "mode": "change"}])
+
+    def test_a_bulk_add_with_nothing_to_save_starts_no_build(self):
+        bulk = lambda *ids: self.call("POST", "/api/collection/entries/bulk", {"cards": [{"cardId": i, "condition": "NM"} for i in ids]})
+        self.assertEqual((bulk("nope-1")[1]["added"], bulk()[0], bulk(*["ts-1"] * 21)[0]), (0, 400, 400))
+        self.assertEqual(self.inv.calls, [])
+
+    def spend(self, requests, sub="sub-user", trigger="card-change", at=None):
+        self.app.usage.record(sub, trigger, requests, requests * 20, {}, at or self.clock())
+
+    def test_changes_are_never_refused_however_many_requests_are_spent(self):
+        self.spend(65)
+        for _ in range(3):
+            self.assertEqual(self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "NM", "qty": 1})[0], 200)
+        self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["requests"], {"used": 65, "limit": 65, "remaining": 0})
+
+    def test_requests_count_todays_own_ones_not_the_nightly_refresh_or_yesterdays(self):
+        self.spend(2)
+        self.spend(5, trigger="upload")
+        self.spend(19, trigger="nightly")
+        self.spend(9, at=self.clock() - 86400)
+        self.spend(4, sub="sub-admin", trigger="manual")
+        self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["requests"], {"used": 7, "limit": 65, "remaining": 58})
+        usage, _ = self.admin_usage()
+        self.assertEqual(usage["sub-user"]["requests"], {"used": 7, "limit": 65, "remaining": 58})
+        self.assertEqual(usage["sub-admin"]["requests"], {"used": 4, "limit": None, "remaining": None})
+
+    def test_an_unreadable_request_log_leaves_the_count_out_and_nothing_fails(self):
+        self.app.usage.runs = lambda month: 1 / 0
+        import contextlib
+        with contextlib.redirect_stderr(io.StringIO()):
+            status, me = self.call("GET", "/api/me")
+            self.assertEqual((status, "requests" in me["limits"], me["limits"]["refresh"]["limit"]), (200, False, 3))
+            self.assertEqual(self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])})[0], 200)
+
+    def test_builds_know_whether_the_user_is_an_admin(self):
+        card = {"cardId": "ts-1", "condition": "NM", "qty": 1}
+        self.call("POST", "/api/collection/entries", card)
+        self.call("POST", "/api/collection/entries", card, sub="sub-admin", groups="[ADMIN]")
+        self.assertEqual([self.table.build_status(s)["unlimited"] for s in ("sub-user", "sub-admin")], [False, True])
+
+    def test_a_refused_change_starts_no_build(self):
         status, _ = self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "XX", "qty": 1})
-        self.assertEqual(status, 400)
-        self.assertEqual(self.call("GET", "/api/me")[1]["limits"]["change"]["used"], 0)
+        self.assertEqual((status, self.inv.calls), (400, []))
 
     def test_two_tabs_changing_at_once_do_not_lose_a_row(self):
         self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "NM", "qty": 1})
@@ -434,19 +479,18 @@ class Api(unittest.TestCase):
     def test_admin_list_shows_a_new_users_usage_as_zero_of_the_limits(self):
         usage, out = self.admin_usage()
         self.assertEqual(usage["sub-user"], {"refresh": {"used": 0, "limit": 3, "remaining": 3},
-                                             "change": {"used": 0, "limit": 2, "remaining": 2}})
+                                             "trade": {"used": 0, "limit": 100, "remaining": 100},
+                                             "requests": {"used": 0, "limit": 65, "remaining": 65}})
         self.assertEqual(out["day"], time.strftime("%Y-%m-%d", time.gmtime(self.clock.t)))
 
-    def test_admin_list_counts_todays_refreshes_and_changes(self):
+    def test_admin_list_counts_todays_refreshes(self):
         self.assertEqual(self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])})[0], 200)   # a refresh
         self.finish_builds()
         self.clock.t += 1
         self.assertEqual(self.call("POST", "/api/collection/upload", {"csv": export_csv([ROW])})[0], 200)
         self.finish_builds()
-        self.assertEqual(self.call("POST", "/api/collection/entries", {"cardId": "ts-1", "condition": "LP", "qty": 1})[0], 200)
         usage, _ = self.admin_usage()
-        self.assertEqual(usage["sub-user"], {"refresh": {"used": 2, "limit": 3, "remaining": 1},
-                                             "change": {"used": 1, "limit": 2, "remaining": 1}})
+        self.assertEqual(usage["sub-user"]["refresh"], {"used": 2, "limit": 3, "remaining": 1})
         self.clock.t += 86400   # a new UTC day
         usage, _ = self.admin_usage()
         self.assertEqual(usage["sub-user"]["refresh"], {"used": 0, "limit": 3, "remaining": 3})
@@ -457,7 +501,7 @@ class Api(unittest.TestCase):
             self.finish_builds("sub-admin")
         usage, _ = self.admin_usage()
         self.assertEqual(usage["sub-admin"]["refresh"], {"used": 5, "limit": None, "remaining": None})
-        self.assertEqual(usage["sub-admin"]["change"], {"used": 0, "limit": None, "remaining": None})
+        self.assertEqual(usage["sub-admin"]["requests"], {"used": 0, "limit": None, "remaining": None})
 
     def test_revoking_access_disables_signs_out_and_blocks_the_live_token(self):
         self.assertEqual(self.call("GET", "/api/me")[0], 200)
@@ -562,6 +606,7 @@ class PageBuilder(unittest.TestCase):
         self.assertIn("--price-new-only", args)
         self.assertNotIn("--refresh-prices", args)
         self.assertEqual(args[args.index("--max-justtcg-requests") + 1], "3")
+        self.assertEqual(args[args.index("--max-justtcg-searches") + 1], "2")   # one is always left for the batch of prices
         self.assertIn("--no-pc-photos", args)
         self.assertEqual(args[args.index("--fill-images") + 1], "0")   # images found earlier only
 
@@ -830,8 +875,8 @@ class Storage(unittest.TestCase):
         self.assertEqual(o.get("k").data, b"2")
 
     def test_settings_from_env(self):
-        s = Settings.from_env({"USER_POOL_CLIENT_ID": "c", "REFRESH_DAILY_LIMIT": "5", "CHANGE_DAILY_LIMIT": ""})
-        self.assertEqual((s.client_id, s.refresh_daily_limit, s.change_daily_limit), ("c", 5, 100))
+        s = Settings.from_env({"USER_POOL_CLIENT_ID": "c", "REFRESH_DAILY_LIMIT": "5", "REQUEST_DAILY_LIMIT": ""})
+        self.assertEqual((s.client_id, s.refresh_daily_limit, s.request_daily_limit), ("c", 5, 65))
 
 
 try:

@@ -11,18 +11,21 @@ import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import date
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, List, Optional
 
 from pricing import (CardCatalog, CardRef, CatalogCard, CatalogUnavailable, Condition, IdRegistry, PrintingOption, parse_condition,
                      strip_wear_words)
 from pricing.domain import alnum
 from pricing.catalog import RARITY_GROUPS, SORTS, CatalogTooBroad, set_score
+from pricing.justtcg import BATCH
 
 from .originals import CLASSIC_PTCG, OriginalImages, PtcgCdn, tcgplayer_image
 from .store import CsvCollection, Row
 
 MAX_QTY, MAX_NOTE = 999, 200
+MAX_BULK = BATCH   # cards in one bulk add: as many as one JustTCG request prices (add.js sends its list in the same size)
 CARD_ID = re.compile(r"^[A-Za-z0-9._+-]{1,40}$")
 PAGE, MAX_PAGE = 24, 48   # search results per page: the default, and the most one request may ask for
 SET_ID = re.compile(r"^[A-Za-z0-9._-]{1,32}$")   # a TCGdex set id: base1, sv03.5, 30th-c, P-A
@@ -58,6 +61,20 @@ def _note(cond: Condition, extra: str) -> str:
     if parse_condition(note).condition is not cond:
         raise ServiceError(400, "the note mentions another wear level; use the condition menu for that")
     return note
+
+
+@dataclass(frozen=True)
+class NewCard:
+    """A card that passed every check and is ready to be written."""
+    card: CatalogCard
+    option: PrintingOption
+    condition: Condition
+    qty: int
+    note: str
+
+    def view(self) -> dict:
+        return {"name": self.card.name, "set": self.card.set_name, "number": self.card.number, "condition": self.condition.value,
+                "qty": self.qty, "printing": self.option.label, "tcgplayerId": self.option.tcgplayer_id}
 
 
 class SetAliases:
@@ -185,28 +202,67 @@ class CollectionService:
 
     # ---------------------------------------------------------- add
     def add(self, card_id: str, condition, qty=1, notes: str = "", printing: Optional[str] = None) -> dict:
-        cond = _condition(condition)
+        new = self._check(card_id, condition, qty, notes, printing)
+        self._save([new])
+        return new.view()
+
+    def add_many(self, cards) -> dict:
+        """Add up to MAX_BULK cards, each {"cardId", "condition", "qty", "notes", "printing"}, with one write and one rebuild, so
+        one JustTCG request can price them all. A card that can't be added doesn't stop the others: "results" answers each card
+        in the order sent, with what was added or {"error"}, and "added" is how many were."""
+        if not isinstance(cards, list) or not 1 <= len(cards) <= MAX_BULK:
+            raise ServiceError(400, f"send a list of 1 to {MAX_BULK} cards")
+
+        def check(c):
+            try:
+                if not isinstance(c, dict):
+                    raise ServiceError(400, "each card is a JSON object")
+                return self._check(c.get("cardId", ""), c.get("condition"), c.get("qty", 1), str(c.get("notes") or ""), c.get("printing") or None)
+            except ServiceError as e:
+                return e
+        with ThreadPoolExecutor(max_workers=6) as pool:   # each card may be a TCGdex request
+            checked = list(pool.map(check, cards))
+        good = [c for c in checked if isinstance(c, NewCard)]
+        if good:
+            self._save(good)
+        return {"added": len(good), "results": [c.view() if isinstance(c, NewCard) else {"error": str(c)} for c in checked]}
+
+    def _check(self, card_id, condition, qty, notes: str, printing: Optional[str]) -> NewCard:
+        """Look the card up and validate the rest. Writes nothing."""
+        cond, card_id = _condition(condition), str(card_id)
         qty, note = _qty(qty), _note(cond, notes)
-        detail = self.catalog.tcgdex_card(card_id) if CARD_ID.match(str(card_id)) else None
+        detail = self.catalog.tcgdex_card(card_id) if CARD_ID.match(card_id) else None
         if not detail:
             raise ServiceError(404, "that card was not found on TCGdex")
         card = self.catalog.card_from_detail(detail)
-        option = self._printing(card, printing)
-        number = card.number.lstrip("0") or "0" if card.number.isdigit() else card.number   # PriceCharting writes #25, TCGdex 025
-        number = self.printed_numbers.get(card.card_id, number)   # classic reprints keep their original set's number
-        console = self._console(card.set_name)
-        if option.tcgplayer_id:  # the pricing step finds the id here, so the build never searches for this card again
+        return NewCard(card, self._printing(card, printing), cond, qty, note)
+
+    def _save(self, new: List[NewCard]) -> None:
+        """Write the cards' rows and TCGplayer ids, then ask for one rebuild."""
+        rows: List[Row] = []
+        ids: List[tuple] = []
+        consoles: Dict[str, str] = {}
+        for n in new:
+            card, option = n.card, n.option
+            number = card.number.lstrip("0") or "0" if card.number.isdigit() else card.number   # PriceCharting writes #25, TCGdex 025
+            number = self.printed_numbers.get(card.card_id, number)   # classic reprints keep their original set's number
+            if card.set_name not in consoles:
+                consoles[card.set_name] = self._console(card.set_name)
+            console = consoles[card.set_name]
+            if option.tcgplayer_id:
+                ids.append((CardRef(card.name, number, console, option.tag).key, option.tcgplayer_id, "tcgdex", card.name))
+            tag = f" [{option.tag}]" if option.tag else ""   # the printing, where the pricing step reads it
+            rows.append({
+                "id": f"tcgdex:{card.card_id}:{option.key}", "product-name": f"{card.name}{tag} #{number}", "console-name": console,
+                "price-in-pennies": "0", "include-string": "Ungraded", "condition-string": "Normal wear", "condition-id": "1",
+                "notes": n.note, "cost-basis-in-pennies": "0", "quantity": str(n.qty), "date-entered": self.today().isoformat()})
+        if ids:   # the pricing step finds the ids here, so the build never searches for these cards again
             registry = self.open_registry()
-            registry.put(CardRef(card.name, number, console, option.tag).key, option.tcgplayer_id, "tcgdex", card.name)
+            for i in ids:
+                registry.put(*i)
             registry.save()
-        tag = f" [{option.tag}]" if option.tag else ""   # the printing, where the pricing step reads it
-        self.store.append({
-            "id": f"tcgdex:{card.card_id}:{option.key}", "product-name": f"{card.name}{tag} #{number}", "console-name": console,
-            "price-in-pennies": "0", "include-string": "Ungraded", "condition-string": "Normal wear", "condition-id": "1",
-            "notes": note, "cost-basis-in-pennies": "0", "quantity": str(qty), "date-entered": self.today().isoformat()})
+        self.store.extend(rows)
         self.on_change()
-        return {"name": card.name, "set": card.set_name, "number": card.number, "condition": cond.value, "qty": qty,
-                "printing": option.label, "tcgplayerId": option.tcgplayer_id}
 
     @staticmethod
     def _printing(card: CatalogCard, key: Optional[str]) -> PrintingOption:

@@ -1,4 +1,5 @@
-"""Daily per-user limits on what spends the shared price API quota. ADMIN has none; usage is still counted."""
+"""Daily per-user limits on uploads and trade offers. ADMIN has none; usage is still counted. The JustTCG requests a user may
+spend are capped by the builder instead, from the request log (usage.py): a build that would go over leaves prices pending."""
 from __future__ import annotations
 
 import calendar
@@ -9,7 +10,7 @@ from typing import Callable, Dict, Optional
 from .auth import Principal
 from .rest import HttpError
 
-LABELS = {"refresh": ("price refresh", "price refreshes"), "change": ("collection change", "collection changes")}
+LABELS = {"refresh": ("price refresh", "price refreshes"), "trade": ("trade offer", "trade offers")}
 
 
 @dataclass(frozen=True)

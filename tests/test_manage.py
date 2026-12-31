@@ -338,6 +338,72 @@ class Add(Base):
         self.assertEqual(len(fake.calls), 1)
 
 
+class AddMany(Base):
+    """A bulk add: up to 20 cards, one write, one rebuild, an answer for each card."""
+
+    def setUp(self):
+        super().setUp()
+        self.builds = []
+        self.svc.on_change = lambda: self.builds.append(1)
+
+    def card(self, card_id="ts-1", condition="NM", **more):
+        return {"cardId": card_id, "condition": condition, **more}
+
+    def test_all_cards_land_in_order_with_one_write_and_one_rebuild(self):
+        self.write_csv([ROW])
+        before = read(self.csv)
+        out = self.svc.add_many([self.card(qty=2, notes="corner whitening", condition="LP"), self.card("ts-3", printing="reverse"), self.card("xx-1")])
+        self.assertEqual((out["added"], [r["name"] for r in out["results"]]), (3, ["Testmon", "Testchu", "Testmon"]))
+        self.assertEqual([(r["id"], r["quantity"], r["notes"]) for r in self.rows()[1:]],
+                         [("tcgdex:ts-1:default", "2", "LP - corner whitening"), ("tcgdex:ts-3:reverse", "1", "NM"), ("tcgdex:xx-1:default", "1", "NM")])
+        self.assertEqual(len(self.builds), 1)
+        self.assertEqual(read(os.path.join(self.dir.name, "collection.prev.csv")), before)   # undo takes back the whole batch
+        self.assertEqual({c["id"] for c in IdRegistry(self.ids).cards.values()}, {"9", "30", "77"})
+
+    def test_a_bulk_add_writes_the_same_rows_and_ids_as_adding_one_by_one(self):
+        cards = [self.card(), self.card("ts-2", "MP"), self.card("ts-3", printing="reverse", qty=3), self.card("xx-1", "HP", notes="bent")]
+        self.svc.add_many(cards)
+        rows, ids = self.rows(), {k: v["id"] for k, v in IdRegistry(self.ids).cards.items()}
+        os.remove(self.csv)
+        os.remove(self.ids)
+        for c in cards:
+            self.svc.add(c["cardId"], c["condition"], c.get("qty", 1), c.get("notes", ""), c.get("printing"))
+        self.assertEqual((rows, ids), (self.rows(), {k: v["id"] for k, v in IdRegistry(self.ids).cards.items()}))
+
+    def test_a_card_that_cant_be_added_doesnt_stop_the_others(self):
+        out = self.svc.add_many([self.card("nope-1"), self.card(), self.card(condition="ZZ"), self.card("ts-3", printing="x"), self.card(qty=0), "junk"])
+        self.assertEqual((out["added"], ["error" in r for r in out["results"]]), (1, [True, False, True, True, True, True]))
+        self.assertIn("not found", out["results"][0]["error"])
+        self.assertEqual([r["id"] for r in self.rows()], ["tcgdex:ts-1:default"])
+        self.assertEqual(len(self.builds), 1)
+
+    def test_nothing_is_written_or_rebuilt_when_every_card_is_refused(self):
+        self.assertEqual(self.svc.add_many([self.card("nope-1")])["added"], 0)
+        self.assertFalse(os.path.exists(self.csv))
+        self.assertEqual(self.builds, [])
+
+    def test_a_batch_is_1_to_20_cards(self):
+        for bad in (None, {}, [], [self.card()] * 21):
+            with self.assertRaises(ServiceError, msg=bad):
+                self.svc.add_many(bad)
+        self.assertEqual(self.svc.add_many([self.card()] * 20)["added"], 20)
+
+    def test_twenty_new_cards_are_priced_with_one_request(self):
+        for n in range(100, 120):
+            self.fetch.pages[f"dexcard_en_bk-{n}.json"] = tcg(f"bk-{n}", f"Bulkmon {n}", str(n), "Test Set", n)
+        self.svc.add_many([self.card(f"bk-{n}") for n in range(100, 120)])
+        entries = []
+        for r in self.rows():
+            name, number = r["product-name"].rsplit(" #", 1)
+            entries.append({"pcId": r["id"], "product": r["product-name"], "console": r["console-name"], "name": name, "variant": None,
+                            "number": number, "notes": r["notes"], "qty": 1, "valueCents": 0, "unitCents": 0})
+        fake = FakeJustTcg()
+        service = PricingService(CardCatalog(FakeFetch({})), IdRegistry(self.ids), TtlCache(os.path.join(self.dir.name, "p.json"), 3600),
+                                 JustTcgClient("k", request=fake, pace=0, sleep=lambda s: None))
+        price_entries(entries, service, lambda e: None)
+        self.assertEqual(([len(c) for c in fake.calls], {e["price"]["state"] for e in entries}), ([20], {"priced"}))
+
+
 class EditRemove(Base):
     def setUp(self):
         super().setUp()
@@ -807,6 +873,7 @@ class BuildRunner(Base):
         self.assertEqual(calls[0][2], self.csv)
         self.assertIn("--price-new-only", calls[0])
         self.assertEqual(calls[0][calls[0].index("--max-justtcg-requests") + 1], "3")
+        self.assertEqual(calls[0][calls[0].index("--max-justtcg-searches") + 1], "2")   # one is always left for the batch of prices
         self.assertNotIn("--no-history", calls[0])
 
     def test_a_failed_build_reports_its_last_line(self):
@@ -865,6 +932,13 @@ class Server(Base):
         self.assertEqual(self.rows()[0]["quantity"], "4")
         self.assertEqual(self.call("DELETE", "/api/collection/entries/" + quote(key))[0], 200)
         self.assertEqual(self.rows(), [])
+
+    def test_a_bulk_add_over_http_takes_twenty_cards_with_long_notes(self):
+        cards = [{"cardId": "ts-1", "condition": "NM", "qty": 1, "printing": "", "notes": "\u30ab" * 200}] * 20
+        status, out = self.call("POST", "/api/collection/entries/bulk", {"cards": cards})
+        self.assertEqual((status, out["added"], len(self.rows())), (200, 20, 20))
+        self.assertEqual(self.call("POST", "/api/collection/entries/bulk", {"cards": []})[0], 400)
+        self.assertEqual(self.call("POST", "/api/collection/entries/bulk", {})[0], 400)
 
     def test_card_by_id_is_served(self):
         status, out = self.call("GET", "/api/catalog/card?id=ts-3")

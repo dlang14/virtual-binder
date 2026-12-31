@@ -171,6 +171,38 @@ class BuilderLogging(unittest.TestCase):
         self.build("change")
         self.assertEqual(Usage(self.objects).runs("2026-11")[0]["trigger"], "card-change")
 
+    def caps(self):
+        """(requests, searches) the last build was allowed."""
+        args = self.builder.run.calls[-1].args
+        return tuple(int(args[args.index(f) + 1]) for f in ("--max-justtcg-requests", "--max-justtcg-searches"))
+
+    def spend(self, requests, trigger="card-change", sub="u1"):
+        Usage(self.objects, lambda: DAY).record(sub, trigger, requests, requests, {}, DAY)
+
+    def test_a_build_spends_at_most_what_the_user_has_left_today(self):
+        self.builder.run.requests = 0
+        for spent, change, full in ((0, (3, 2), (30, 10)), (40, (3, 2), (25, 10)), (23, (2, 1), (2, 1)), (1, (1, 0), (1, 0)), (1, (0, 0), (0, 0)), (9, (0, 0), (0, 0))):
+            self.spend(spent)   # 0, 40, 63, 64, 65, 74 so far
+            self.build("change")
+            self.assertEqual(self.caps(), change, spent)
+            self.build("full", "upload")
+            self.assertEqual(self.caps(), full, spent)
+
+    def test_the_nightly_refresh_admins_and_other_users_dont_share_the_limit(self):
+        self.builder.run.requests = 0
+        self.spend(500, trigger="nightly")
+        self.spend(500, sub="u2")
+        self.build("change")
+        self.assertEqual(self.caps(), (3, 2))   # neither counts against u1
+        self.spend(65)
+        self.build("full", "nightly")
+        self.assertEqual(self.caps(), (30, 10))
+        self.build("change")
+        self.assertEqual(self.caps(), (0, 0))
+        self.table.build_set_unlimited("u1", True)
+        self.build("change")
+        self.assertEqual(self.caps(), (3, 2))
+
     def test_the_key_is_never_written_to_the_bucket(self):
         self.build("full", "manual")
         for k in self.objects.keys(""):
