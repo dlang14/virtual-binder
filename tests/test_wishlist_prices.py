@@ -55,6 +55,20 @@ class PriceWishlist(unittest.TestCase):
         self.assertNotIn("me55-1", out)   # neither source prices it: left out, the page looks it up live
         self.assertEqual(len(out), 2)
 
+    def test_only_a_refresh_or_a_newer_quote_replaces_what_the_page_shows(self):
+        quote = lambda at: PriceResult(Status.PRICED, cents=6123, condition=Condition.NM, printing=Printing.HOLOFOIL, tcgplayer_id="283466",
+                                       as_of="2026-12-28", at=at)
+        shown = {"swsh12.5-GG41": {"c": 7000, "src": "TCGplayer market", "at": 2000}, "sv03.5-199|Holofoil": {"c": 29900, "src": "TCGplayer", "at": 2000}}
+        run = lambda at, was: (self.svc.answers.update({"swsh12.5-GG41": quote(at)}), price_wishlist(WISHLIST, self.svc, lambda cid: self.dex.get(cid), "2026-12-29", was))[1]
+        old = run(1000.5, shown)   # JustTCG's quote is from before the refresh that showed TCGdex's price
+        self.assertEqual(old, shown)
+        new = run(3000.5, shown)
+        self.assertEqual((new["swsh12.5-GG41"]["c"], new["swsh12.5-GG41"]["at"]), (6123, 3000))
+        self.assertEqual(new["sv03.5-199|Holofoil"], shown["sv03.5-199|Holofoil"])   # no quote: it stays, rather than TCGdex's
+        self.assertEqual([i.max_age is None for i in self.svc.asked[-3:]], [True, True, False])   # a card new to the page may ask again
+        refresh = run(1000.5, None)
+        self.assertEqual((refresh["swsh12.5-GG41"]["c"], refresh["sv03.5-199|Holofoil"]["c"]), (6123, 30531))
+
     def test_cards_go_through_the_pricing_service_at_near_mint(self):
         self.run_it()
         self.assertEqual(len(self.svc.asked), 3)   # the item with no id is skipped
@@ -106,6 +120,15 @@ class BuilderWishlist(unittest.TestCase):
         self.assertEqual(len(self.seen), 2)
         self.assertEqual([it["id"] for it in self.seen[0]["items"]], ["swsh12.5-GG41", "sv03.5-199", "me55-1"])   # cleaned: no id, no entry
         self.assertIn("--refresh-prices", self.run.calls[0].args)   # the nightly refresh refetches them with the collection
+
+    def test_the_build_gets_the_prices_on_the_current_page(self):
+        self.table.put_binders("u1", json.dumps({"binders": [], "wishlist": {"items": WISHLIST}}), 0)
+        self.build("change")
+        prices = {"swsh12.5-GG41": {"c": 6123, "src": "TCGplayer", "at": 5}}
+        for page in (b"window.BINDER_DATA = " + json.dumps({"wishlistPrices": prices}).encode() + b";", b"not a page"):
+            self.objects.put(keys.view("u1"), page, "text/javascript")
+            self.assertTrue(self.build("change")[0]["ok"])
+        self.assertEqual([s["prices"] for s in self.seen], [None, prices, None])
 
     def test_no_wishlist_no_flag(self):
         self.table.put_binders("u1", json.dumps({"binders": []}), 0)

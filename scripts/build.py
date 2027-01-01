@@ -722,7 +722,8 @@ def parse_args():
                          "JustTCG has a TCGplayer id for are searched, and only when PKMNPRICES_API_KEY is set.")
     ap.add_argument("--wishlist", metavar="PATH",
                     help="a Wishlist as JSON ({\"items\": [...]}, as the hosted site saves it): also price those cards at NM, after the "
-                         "collection and under the same JustTCG cap, into the page data's wishlistPrices")
+                         "collection and under the same JustTCG cap, into the page data's wishlistPrices. Its \"prices\", if any, are the "
+                         "page's current ones, kept unless this is a refresh or JustTCG has been asked since")
     ap.add_argument("--no-types", action="store_true",
                     help="skip the per-card TCGdex lookups that add Pokemon types (used by My Binders filters)")
     ap.add_argument("--no-pc-photos", action="store_true",
@@ -781,7 +782,7 @@ def save_snapshot(csv_path, entries, date, generated):
         e["ck"] = card_key(e)
         items[e["key"]] = {"u": e["unitCents"], "v": e["valueCents"], "q": e["qty"], "pc": e["pcId"],
                            "g": e["grade"], "n": e["product"], "s": e["console"], "ck": e["ck"], "t": p.get("pid"),
-                           "pr": p.get("printing"), "src": p.get("state"), "ok": not p.get("unverified")}
+                           "pr": p.get("printing"), "src": p.get("state"), "ok": not p.get("unverified"), "at": p.get("at")}
     snap = {"version": 1, "date": date, "generated": generated, "source": os.path.basename(csv_path),
             "totalCents": sum(e["valueCents"] for e in entries), "cards": sum(e["qty"] for e in entries),
             "rows": len(entries), "items": items,
@@ -823,6 +824,14 @@ def history_stem(csv_path):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.splitext(os.path.basename(csv_path))[0]) or "collection"
 
 
+def last_card_keys(csv_path):
+    """The card keys (card_key) in the newest snapshot on disk; None when there is none."""
+    folder = os.path.join(HISTORY, history_stem(csv_path))
+    names = sorted(n for n in (os.listdir(folder) if os.path.isdir(folder) else []) if re.match(r"^\d{4}-\d{2}-\d{2}\.json$", n))
+    snap = read_json_file(os.path.join(folder, names[-1]), names[-1]) if names else None
+    return {it.get("ck") for it in (snap.get("items") or {}).values()} if isinstance(snap, dict) else None
+
+
 def load_listed_prices(csv_path):
     """Newest JustTCG-listed unit price per row key and card key, from snapshots already on disk.
 
@@ -849,15 +858,16 @@ def load_listed_prices(csv_path):
                 continue
             if not isinstance(it.get("u"), int):
                 continue
-            rec = {"u": it["u"], "pr": it.get("pr"), "t": it.get("t"), "src": it["src"]}
+            rec = {"u": it["u"], "pr": it.get("pr"), "t": it.get("t"), "src": it["src"], "ck": it.get("ck"), "at": it.get("at")}
             out[key] = rec
             if it.get("ck"):
                 out[it["ck"]] = rec
     return out
 
 
-def price_rows(entries, pools, args, wishlist=None):
-    """Run the pricing service over the matched rows, then over the Wishlist's cards if one was given.
+def price_rows(entries, pools, args, wishlist=None, shown=None):
+    """Run the pricing service over the matched rows, then over the Wishlist's cards if one was given (shown: its prices on the
+    current page, which only a refresh replaces with TCGdex's or an older quote).
     Returns (the Coverage report, the Wishlist's prices or None). Rows are updated in place."""
     keys = {} if args.pricecharting_only else get_keys(os.path.join(ROOT, ".env"))
     justtcg_keys = [n for n in ("JUSTTCG_API_KEY", "JUSTTCG_BACKUP_API_KEY") if n in keys]
@@ -884,14 +894,15 @@ def price_rows(entries, pools, args, wishlist=None):
         pool = pools.get(e["console"], {})
         return dex_twin(e, pool) if pool.get("cfg", {}).get("lang", "en") == "en" else None
 
-    cov = price_entries(entries, service, tcgdex_id, previous=load_listed_prices(args.csv) if not args.no_history else {})
+    cov = price_entries(entries, service, tcgdex_id, previous=load_listed_prices(args.csv) if not args.no_history else {},
+                        known=last_card_keys(args.csv) if not args.no_history else None)
     wished = None
     if wishlist is not None:   # after the collection, so the collection gets the JustTCG requests first
         fresh = 20 * 3600 if args.refresh_prices else None   # a nightly refresh asks TCGdex again for its fallback price too
         def tcgdex_price(card_id):
             d = dex_card(card_id, max_age=fresh) if fresh else dex_card(card_id)
             return market_price((d or {}).get("pricing")) if isinstance(d, dict) else None
-        wished = price_wishlist(wishlist, service, tcgdex_price, time.strftime("%Y-%m-%d"))
+        wished = price_wishlist(wishlist, service, tcgdex_price, time.strftime("%Y-%m-%d"), None if args.refresh_prices else shown)
         by_src = {}
         for p in wished.values():
             by_src[p["src"]] = by_src.get(p["src"], 0) + 1
@@ -1075,11 +1086,12 @@ def main():
         print(f"  NO IMAGE: {e['product']} | {e['console']}", file=sys.stderr)
 
     # Price every English row at its own condition and printing (JustTCG / TCGplayer); see scripts/pricing/.
-    wishlist = None
+    wishlist = shown = None
     if args.wishlist:
         raw = read_json_file(args.wishlist, "--wishlist")
+        shown = raw.get("prices") if isinstance(raw, dict) and isinstance(raw.get("prices"), dict) else None
         wishlist = [it for it in ((raw or {}).get("items") if isinstance(raw, dict) else raw) or [] if isinstance(it, dict)]
-    coverage, wishlist_prices = price_rows(entries, pools, args, wishlist)
+    coverage, wishlist_prices = price_rows(entries, pools, args, wishlist, shown)
     print(coverage.format())
 
     # Pokedex views: every owned card per National Dex species, most valuable per card first.

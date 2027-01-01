@@ -142,6 +142,18 @@ class JustTcgRefresh(unittest.TestCase):
         self.assertEqual(listed[e2["key"]]["u"], 50)
         e3 = entry("3", 80, unverified=["mismatch"])
         self.assertNotIn(e3["key"], listed)
+        self.assertEqual(build.last_card_keys("collection.csv"), {"1|Raw|NM", "3|Raw|NM"})   # the newest day's cards, priced or not
+        self.assertIsNone(build.last_card_keys("another.csv"))
+
+    def test_a_snapshot_says_when_each_price_was_asked_for(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        e = entry("1", 100)
+        e["price"]["at"] = 1_700_000_000
+        with mock.patch.object(build, "HISTORY", d.name), mock.patch("sys.stderr"):
+            build.save_snapshot("collection.csv", [e], "2026-12-01", "x")
+            listed = build.load_listed_prices("collection.csv")
+        self.assertEqual((listed["1|Raw|NM"]["at"], listed["1|Raw|NM"]["ck"]), (1_700_000_000, "1|Raw|NM"))
 
 
 if __name__ == "__main__":

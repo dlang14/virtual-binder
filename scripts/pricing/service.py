@@ -8,7 +8,7 @@ card) is swapped, once, for one a JustTCG search finds that has it. Nothing here
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .catalog import CardCatalog, IdLookup
@@ -25,6 +25,11 @@ class PriceItem:
     card: CardRef
     condition: Condition
     want: PrintingWant
+    max_age: Optional[float] = None   # ask again when the cached price is older than this (seconds); it stands if there's no new one
+
+
+def _usable(a: object) -> bool:
+    return isinstance(a, ProductPrices) and any(l.price is not None for l in a.listings)
 
 
 def pick_price(prices: ProductPrices, tcgplayer_id: str, condition: Condition, want: PrintingWant) -> PriceResult:
@@ -97,7 +102,7 @@ class PricingService:
         live = [n for n in range(len(items)) if results[n] is None]
         ids = {n: self.resolve_id(items[n].card) for n in live}
         wanted = list(dict.fromkeys((ids[n].tcgplayer_id, items[n].condition) for n in live if ids[n].tcgplayer_id))
-        answers = self._answers(wanted)
+        answers = self._answers(wanted, {(ids[n].tcgplayer_id, items[n].condition): items[n].max_age for n in live if items[n].max_age is not None})
         self._swap_wrong_printing_ids(items, live, wants, ids, answers)
         for n in live:
             item, look = items[n], ids[n]
@@ -108,20 +113,27 @@ class PricingService:
             if isinstance(a, ProviderError):
                 results[n] = PriceResult.none(str(a), item.condition, look.tcgplayer_id, pending=a.pending)
             else:
-                results[n] = pick_price(a, look.tcgplayer_id, item.condition, wants[n])  # type: ignore[arg-type]
+                r = pick_price(a, look.tcgplayer_id, item.condition, wants[n])  # type: ignore[arg-type]
+                results[n] = replace(r, at=self.cache.at(f"{look.tcgplayer_id}|{item.condition.value}")) if r.priced else r
         return results  # type: ignore[return-value]
 
-    def _answers(self, wanted: Sequence[Tuple[str, Condition]]) -> Dict[Tuple[str, Condition], object]:
-        """{(product id, condition): ProductPrices | ProviderError}: from the cache where it can, else JustTCG."""
+    def _answers(self, wanted: Sequence[Tuple[str, Condition]],
+                 max_age: Optional[Dict[Tuple[str, Condition], float]] = None) -> Dict[Tuple[str, Condition], object]:
+        """{(product id, condition): ProductPrices | ProviderError}: from the cache where it can, else JustTCG.
+        max_age: pairs whose cached price is asked for again once it's older than this; it stands when no new one comes."""
         answers: Dict[Tuple[str, Condition], object] = {}
-        todo = []
+        todo, aged = [], {}
         for pid, cond in wanted:
             raw = None if self.ignore_cache else self.cache.get(f"{pid}|{cond.value}")
-            if raw is not None:
+            oldest = (max_age or {}).get((pid, cond))
+            if raw is not None and oldest is not None and self.cache.clock() - (self.cache.at(f"{pid}|{cond.value}") or 0) >= oldest:
+                aged[(pid, cond)] = ProductPrices.from_json(raw)
+            elif raw is not None:
                 answers[(pid, cond)] = ProductPrices.from_json(raw)
                 self.cache_hits += 1
             else:
                 todo.append((pid, cond))
+        todo += aged   # after the cards with no price at all, in case the request cap is reached
         if todo:
             if self.offline:
                 why = "not in the price cache (cache-only run)"
@@ -136,8 +148,12 @@ class PricingService:
                     answers[p] = a
                     # Keep a previous listing if this answer has no usable price, so a failed refresh
                     # can still fall back to the last JustTCG quote in the cache.
-                    if isinstance(a, ProductPrices) and any(l.price is not None for l in a.listings):
-                        self.cache.put(f"{p[0]}|{p[1].value}", a.to_json())
+                    if _usable(a):
+                        self.cache.put(f"{p[0]}|{p[1].value}", a.to_json())  # type: ignore[attr-defined]
+            for p, old in aged.items():
+                if not _usable(answers.get(p)):
+                    answers[p] = old
+                    self.cache_hits += 1
         return answers
 
     def _swap_wrong_printing_ids(self, items, live, wants, ids, answers) -> None:

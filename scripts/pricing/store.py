@@ -38,6 +38,10 @@ class TtlCache:
             return None
         return item.get("v")
 
+    def at(self, key: str) -> Optional[float]:
+        """When the stored value was put there, however old it is; None when there is none."""
+        return (self._items.get(key) or {}).get("at")
+
     def put(self, key: str, value) -> None:
         self._items[key] = {"at": self.clock(), "v": value}
         self._dirty = True
