@@ -81,7 +81,7 @@ Collection edits use S3 conditional writes (`If-Match` / `If-None-Match`), so tw
 
 ## 6. Builds and the price budget
 
-- A build is one run of `build.py` for one user. **Change** builds (after an add, edit or remove) use `--price-new-only`: they price only never-priced cards and spend at most 3 JustTCG and 3 PkmnPrices requests. **Full** builds spend at most 30 JustTCG requests (`FULL_MAX_JUSTTCG_REQUESTS`).
+- A build is one run of `build.py` for one user. **Change** builds (after an add, edit or remove) use `--price-new-only`: they price only never-priced cards, and cards new to the collection (or to that condition) whose cached price is over 24 hours old, and spend at most 3 JustTCG and 3 PkmnPrices requests. They never replace a price with one looked up earlier: snapshots and `wishlistPrices` carry the time of each lookup (`at`). **Full** builds spend at most 30 JustTCG requests (`FULL_MAX_JUSTTCG_REQUESTS`).
 - Nightly and manual **Refresh prices** pass `--refresh-prices`: they ignore the 24-hour JustTCG cache and refetch every card. A CSV upload is also a full build, but it still uses the cache. The JustTCG key stays in Secrets Manager; the browser never sees it.
 - If a refetch gets no fresh quote (empty answer, error, or a failed match), the last listed JustTCG price from a previous snapshot is kept and labelled **last listed**. PriceCharting is used only when there is no previous JustTCG price; the value is never forced to $0 if one is on file.
 - A nightly SST Cron (`NightlyRefresh` in `sst.config.ts`, 08:00 UTC / 3 AM ET) starts that same always-refetch full build for every account with a collection. It doesn't count against `USER` daily limits. Disabled accounts are skipped.

@@ -528,6 +528,61 @@ class CollectionAdapter(unittest.TestCase):
         self.assertTrue(rows[0]["price"].get("pending"))
         self.assertEqual(cov.none, 0)
 
+    # ---- an edit never puts an older price back ----
+    def cached(self, fake, clock, **kw):
+        """A service as an edit's build has it: cached prices never expire by themselves."""
+        return PricingService(FakeCatalog({"Testmon": "100"}), IdRegistry(os.path.join(self.dir.name, "i.json")),
+                              TtlCache(os.path.join(self.dir.name, "p.json"), 3650 * 86400, clock),
+                              JustTcgClient("k", request=fake, pace=0, sleep=lambda s: None, **kw))
+
+    def price(self, svc, notes=None, **kw):
+        row = entry("Testmon", notes=notes, total=0, pc_id="1")
+        row.update(key="r1", grade="Raw")
+        price_entries([row], svc, lambda e: None, **kw)
+        svc.save()
+        return row
+
+    def test_a_cached_price_older_than_the_last_listed_one_never_replaces_it(self):
+        clock, fake = Clock(), FakeJustTcg()
+        self.assertEqual(self.price(self.cached(fake, clock))["price"]["at"], 1_000_000)
+        newer = {"u": 175, "src": "priced", "t": "100", "pr": "Holofoil", "ck": "1|Raw|NM", "at": 1_086_400}   # the cache lost this one
+        row = self.price(self.cached(fake, clock), previous={"r1": newer}, known={"1|Raw|NM"})
+        self.assertEqual((row["unitCents"], row["price"]["state"], row["price"]["at"], row["price"]["asOf"]), (175, "kept", 1_086_400, None))
+        again = {**newer, "src": "kept"}   # what that build's own snapshot says
+        self.assertEqual(self.price(self.cached(fake, clock), previous={"r1": again}, known={"1|Raw|NM"})["unitCents"], 175)
+        for other in ({"at": 1_000_000}, {"at": None}, {"t": "999"}, {"pr": "Normal"}):   # not newer, age unknown, another product or printing
+            row = self.price(self.cached(fake, clock), previous={"r1": {**newer, **other}}, known={"1|Raw|NM"})
+            self.assertEqual((row["unitCents"], row["price"]["state"]), (100, "priced"), other)
+        self.assertEqual(len(fake.calls), 1)   # all of it from the cache
+
+    def test_a_new_card_or_condition_asks_again_when_its_cached_price_is_over_a_day_old(self):
+        clock, fake = Clock(), FakeJustTcg()
+        self.price(self.cached(fake, clock), "LP")
+        clock.t += 5 * 86400
+        self.price(self.cached(fake, clock), "LP", known={"1|Raw|LP"})   # it was there in the last build: an edit elsewhere costs nothing
+        self.price(self.cached(fake, clock), "LP")
+        self.assertEqual(len(fake.calls), 1)
+        row = self.price(self.cached(fake, clock), "LP", known={"1|Raw|NM"})
+        self.assertEqual((len(fake.calls), row["price"]["at"]), (2, int(clock.t)))
+        clock.t += 86399
+        self.price(self.cached(fake, clock), "LP", known=set())
+        self.assertEqual(len(fake.calls), 2)   # less than a day old
+
+    def test_the_old_cached_price_stands_when_there_is_no_new_one(self):
+        clock = Clock()
+        self.price(self.cached(FakeJustTcg(), clock))
+        clock.t += 5 * 86400
+        for fake, kw in ((FakeJustTcg(fail=500), {}), (FakeJustTcg(missing={"100"}), {}), (FakeJustTcg(), {"max_requests": 0})):
+            row = self.price(self.cached(fake, clock, **kw), known=set())
+            self.assertEqual((row["unitCents"], row["price"]["state"], row["price"]["at"]), (100, "priced", 1_000_000))
+
+    def test_a_price_listed_for_another_condition_never_stands_in(self):
+        prev = {"u": 900, "src": "priced", "t": "100", "pr": "Holofoil", "ck": "1|Raw|NM", "at": 5}
+        svc = self.cached(FakeJustTcg(fail=500), Clock())
+        row = self.price(svc, "LP", previous={"r1": prev, "1|Raw|NM": prev}, known={"1|Raw|NM"})   # the row's key outlives the edit
+        self.assertEqual((row["price"]["state"], row["unitCents"], row["price"]["pending"]), ("none", 0, True))
+        self.assertEqual(self.price(svc, previous={"r1": prev})["unitCents"], 900)
+
     def test_previous_pricecharting_fallback_is_not_reused_as_justtcg(self):
         rows = [entry("Nobodymon", total=800, pc_id="9")]
         rows[0]["key"] = "r"

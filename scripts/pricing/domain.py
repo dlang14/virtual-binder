@@ -214,6 +214,7 @@ class PriceResult:
     printing: Optional[Printing] = None
     tcgplayer_id: Optional[str] = None
     as_of: Optional[str] = None     # date the source last updated this price, YYYY-MM-DD
+    at: Optional[float] = None      # when the source was asked for it (epoch), so a newer price is never replaced by an older one
     stale: bool = False             # the source marks the price as not current
     reason: str = ""                # why there is no price, or a caveat on a price
     pending: bool = False           # no price only because the provider couldn't answer right now (quota, outage); a later run may

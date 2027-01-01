@@ -21,7 +21,7 @@ import traceback
 from typing import Callable, Dict, List, Optional
 
 from . import SCRIPTS, keys, lookups
-from .friends import clean_wishlist_items
+from .friends import _parse_view, clean_wishlist_items
 from .builds import STALE_AFTER
 from .settings import Settings
 from .usage import Usage
@@ -158,7 +158,7 @@ class Builder:
         if wishlist is not None:   # priced at NM after the collection, same JustTCG cap (scripts/pricing/wishlist.py)
             path = os.path.join(self.data, "wishlist.json")
             with open(path, "w", encoding="utf-8") as f:
-                json.dump({"items": wishlist}, f)
+                json.dump({"items": wishlist, "prices": self._shown_wishlist_prices(sub)}, f)   # an edit doesn't put older ones back
             flags += ["--wishlist", path]
         p = self.run([sys.executable, os.path.join(self.root, "scripts", "build.py"), csv_path, *flags], cwd=self.root,
                      env=self._env(trigger), capture_output=True, text=True, timeout=840 if mode != "images" else IMAGE_CHUNK + IMAGE_MARGIN - 30)
@@ -214,6 +214,14 @@ class Builder:
             return items or None
         except ValueError:   # saved binders that aren't JSON: nothing to price
             return None
+        except Exception:
+            traceback.print_exc()
+            return None
+
+    def _shown_wishlist_prices(self, sub: str) -> Optional[dict]:
+        """The Wishlist's prices on the user's current page, or None. Never fails a build."""
+        try:
+            return (_parse_view(self.objects.get(keys.view(sub))) or {}).get("wishlistPrices")
         except Exception:
             traceback.print_exc()
             return None

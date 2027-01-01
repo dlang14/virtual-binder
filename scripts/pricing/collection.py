@@ -3,8 +3,8 @@
 Each row (a dict built by scripts/build.py) gets an entry["price"] block saying where its price came from:
 
     state "priced"    JustTCG / TCGplayer market price at the card's own condition and printing, from this build
-    state "kept"      this build got no fresh JustTCG price (empty, error, or a failed match); the last listed
-                      JustTCG / TCGplayer price from a previous snapshot is used and labelled as such
+    state "kept"      this build got no fresh JustTCG price (empty, error, or a failed match), or only one older than the
+                      price a previous snapshot has; that last listed JustTCG / TCGplayer price is used and labelled as such
     state "fallback"  no TCGplayer price for that exact condition + printing, and no previous JustTCG price;
                       PriceCharting's price from the CSV is used and labelled as such (it is not condition-adjusted)
     state "skipped"   non-English card: TCGplayer is English-only; PriceCharting's price is shown, labelled
@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 from .domain import CardRef, Condition, PriceResult, parse_condition, parse_variant_tag
-from .service import PriceItem, PricingService
+from .service import PRICE_TTL, PriceItem, PricingService
 from .verify import problems
 
 NON_ENGLISH = re.compile(r"Japanese|Chinese|Korean|German|French|Italian|Spanish|Portuguese|Thai|Indonesian|Dutch|Russian", re.I)
@@ -101,8 +101,10 @@ class Coverage:
 
 
 def price_entries(entries: List[dict], service: PricingService, tcgdex_id_for: Callable[[dict], Optional[str]],
-                  previous: Optional[dict] = None) -> Coverage:
-    """previous: optional map of collection row key or card key -> {u, pr?, t?, src} of a last listed JustTCG price."""
+                  previous: Optional[dict] = None, known: Optional[set] = None) -> Coverage:
+    """previous: optional map of collection row key or card key -> {u, pr?, t?, src, ck?, at?} of a last listed JustTCG price.
+    known: the card keys of the last build. A card that isn't one (just added, or its condition changed) may have a cached price
+    nobody has refreshed for days, so one older than PRICE_TTL is asked for again. None: take cached prices as they are."""
     cov = Coverage(rows=len(entries))
     todo: List[tuple] = []   # (entry, PriceItem)
     for e in entries:
@@ -121,7 +123,8 @@ def price_entries(entries: List[dict], service: PricingService, tcgdex_id_for: C
             e["price"]["reason"] = cp.detail
             continue
         ref = CardRef(e["name"], e["number"] or "", e["console"], e.get("variant"), tcgdex_id_for(e), str(e["pcId"]))
-        todo.append((e, PriceItem(ref, cp.condition, parse_variant_tag(e.get("variant")))))
+        todo.append((e, PriceItem(ref, cp.condition, parse_variant_tag(e.get("variant")),
+                                  PRICE_TTL if known is not None and _card_key(e) not in known else None)))
     results = service.price_many([i for _, i in todo])
     for (e, _), r in zip(todo, results):
         _apply(e, r, cov)
@@ -142,7 +145,7 @@ def _apply(e: dict, r: PriceResult, cov: Coverage) -> None:
                  reason=f"TCGplayer product {r.tcgplayer_id} doesn't match this card ({'; '.join(bad)})")
         cov.unverified.append({"label": card_label(e), "pid": r.tcgplayer_id, "problems": bad})
     elif r.priced:
-        p.update(state="priced", src=r.source, asOf=r.as_of, stale=r.stale, reason=r.reason)
+        p.update(state="priced", src=r.source, asOf=r.as_of, stale=r.stale, reason=r.reason, at=int(r.at) if r.at else None)
         e["unitCents"] = r.cents
         e["valueCents"] = r.cents * e["qty"]
     else:
@@ -150,17 +153,28 @@ def _apply(e: dict, r: PriceResult, cov: Coverage) -> None:
         p["pending"] = r.pending
 
 
+def _card_key(e: dict) -> str:
+    """As card_key in scripts/build.py, which the snapshots use."""
+    return f"{e.get('pcId')}|{e.get('grade') or 'Raw'}|{(e.get('price') or {}).get('cond') or ''}"
+
+
 def _previous_listed(e: dict, previous: Optional[dict]) -> Optional[dict]:
-    """The last listed JustTCG unit price for this row, if we have one (collection key or card key)."""
+    """The last listed JustTCG unit price for this row, if we have one (collection key or card key). A row keeps its key when its
+    condition is changed, so a price listed for another condition is never taken."""
     if not previous:
         return None
-    p = e.get("price") or {}
-    ck = f"{e.get('pcId')}|{e.get('grade') or 'Raw'}|{p.get('cond') or ''}"
-    for k in (e.get("key"), e.get("ck"), ck):
+    ck = _card_key(e)
+    for k in (e.get("key"), ck):
         it = previous.get(k) if k else None
-        if it and it.get("src") in LISTED_STATES and isinstance(it.get("u"), int):
+        if it and it.get("ck") in (None, ck) and it.get("src") in LISTED_STATES and isinstance(it.get("u"), int):
             return it
     return None
+
+
+def _is_newer(prev: dict, p: dict) -> bool:
+    """Whether the last listed price is for the same product and was asked for after this one: the price cache has lost the
+    newer one (its save failed, or another build overwrote it), and an edit must not bring the older one back."""
+    return (prev.get("at") or 0) > (p.get("at") or 0) > 0 and prev.get("t") == p.get("pid") and prev.get("pr") == p.get("printing")
 
 
 def _keep_listed(e: dict, prev: dict, cov: Coverage) -> None:
@@ -171,6 +185,7 @@ def _keep_listed(e: dict, prev: dict, cov: Coverage) -> None:
         p["printing"] = prev["pr"]
     if prev.get("t") and not p.get("pid"):
         p["pid"] = prev["t"]
+    p["at"] = prev.get("at")
     e["unitCents"] = prev["u"]
     e["valueCents"] = prev["u"] * e["qty"]
     cov.kept += 1
@@ -179,6 +194,8 @@ def _keep_listed(e: dict, prev: dict, cov: Coverage) -> None:
 
 def _finish(e: dict, cov: Coverage, previous: Optional[dict] = None) -> None:
     p = e["price"]
+    if p.get("state") == "priced" and _is_newer(_previous_listed(e, previous) or {}, p):
+        p.update(state=None, asOf=None, stale=False, reason="")   # kept, below
     if p.get("state") == "priced":
         cov.priced += 1
         cov.priced_value_cents += e["valueCents"]
